@@ -32,6 +32,11 @@ import type {
   WeekFillSubmitStepName,
 } from '../types/week-fill';
 import { getWeekdayLabel } from '../utils/date';
+import {
+  DEFAULT_MAX_CONTENT_LENGTH,
+  DEFAULT_MIN_CONTENT_LENGTH,
+  normalizeContentLengthRange,
+} from '../utils/content-length';
 import { isReadonlyTimesheetStatus, mapDayStatus } from '../utils/timesheet-status';
 import { calculateRemainingHours } from '../utils/week-fill-hours';
 import {
@@ -176,6 +181,8 @@ export function useWeekFill(options: UseWeekFillOptions) {
   const draftRows = shallowRef<WeekFillDraftRow[]>([]);
   const defaults = shallowRef<WeekFillDefaults>(EMPTY_DEFAULTS);
   const weekTheme = shallowRef('');
+  const minContentLength = shallowRef(DEFAULT_MIN_CONTENT_LENGTH);
+  const maxContentLength = shallowRef(DEFAULT_MAX_CONTENT_LENGTH);
   const isGenerating = shallowRef(false);
   const isSubmitting = shallowRef(false);
   const submitResult = shallowRef<WeekFillSubmitResult | null>(null);
@@ -557,7 +564,12 @@ export function useWeekFill(options: UseWeekFillOptions) {
 
     isGenerating.value = true;
     try {
-      const contents = await generateContent(weekTheme.value.trim(), dates.length);
+      const contents = await generateContent(
+        weekTheme.value.trim(),
+        dates.length,
+        minContentLength.value,
+        maxContentLength.value,
+      );
       if (contents.length < dates.length) {
         showToast('AI 暂时未生成足够内容，请稍后重试。', 'error');
         return;
@@ -597,7 +609,12 @@ export function useWeekFill(options: UseWeekFillOptions) {
 
     isGenerating.value = true;
     try {
-      const contents = await generateContentFromLastWeek(references, targetWeekdays);
+      const contents = await generateContentFromLastWeek(
+        references,
+        targetWeekdays,
+        minContentLength.value,
+        maxContentLength.value,
+      );
       if (contents.length < dates.length) {
         showToast('AI 暂时未生成足够内容，请稍后重试。', 'error');
         return;
@@ -626,7 +643,12 @@ export function useWeekFill(options: UseWeekFillOptions) {
 
     isGenerating.value = true;
     try {
-      const contents = await generateContent(work, 1);
+      const contents = await generateContent(
+        work,
+        1,
+        minContentLength.value,
+        maxContentLength.value,
+      );
       const content = contents[0];
       if (!content) {
         showToast('AI 暂时未生成内容，请稍后重试。', 'error');
@@ -668,6 +690,18 @@ export function useWeekFill(options: UseWeekFillOptions) {
 
   function setWeekTheme(value: string): void {
     weekTheme.value = value;
+  }
+
+  function setMinContentLength(value: number): void {
+    const lengths = normalizeContentLengthRange(value, maxContentLength.value);
+    minContentLength.value = lengths.minLength;
+    maxContentLength.value = lengths.maxLength;
+  }
+
+  function setMaxContentLength(value: number): void {
+    const lengths = normalizeContentLengthRange(minContentLength.value, value);
+    minContentLength.value = lengths.minLength;
+    maxContentLength.value = lengths.maxLength;
   }
 
   async function revokeDetail(detailId: string): Promise<void> {
@@ -942,6 +976,8 @@ export function useWeekFill(options: UseWeekFillOptions) {
     draftRows,
     defaults,
     weekTheme,
+    minContentLength,
+    maxContentLength,
     isGenerating,
     isSubmitting,
     submitResult,
@@ -971,6 +1007,8 @@ export function useWeekFill(options: UseWeekFillOptions) {
     setDefaultWorkType,
     setDefaultHours,
     setWeekTheme,
+    setMinContentLength,
+    setMaxContentLength,
     getRemainingHours,
     getMaxHoursForRow,
     revokeDetail,

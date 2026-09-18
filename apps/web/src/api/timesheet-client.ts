@@ -15,6 +15,11 @@ import type {
 } from '../types/timesheet';
 import { formatWeekRange, getWeekdayLabel } from '../utils/date';
 import {
+  DEFAULT_MAX_CONTENT_LENGTH,
+  DEFAULT_MIN_CONTENT_LENGTH,
+  normalizeContentLengthRange,
+} from '../utils/content-length';
+import {
   ApiError,
   apiRequest,
   createTimeoutSignal,
@@ -418,10 +423,16 @@ export async function getWorkTypes(projectId: string): Promise<WorkTypeNode[]> {
     .filter((item) => item.id && item.name);
 }
 
-export async function generateContent(work: string, days: number): Promise<string[]> {
+export async function generateContent(
+  work: string,
+  days: number,
+  minLength = DEFAULT_MIN_CONTENT_LENGTH,
+  maxLength = DEFAULT_MAX_CONTENT_LENGTH,
+): Promise<string[]> {
+  const lengths = normalizeContentLengthRange(minLength, maxLength);
   const payload = await backendJsonRequest<unknown>('/timesheet/generate', {
     method: 'POST',
-    body: JSON.stringify({ work, days }),
+    body: JSON.stringify({ work, days, ...lengths }),
   }, AI_GENERATION_TIMEOUT_MS);
 
   if (Array.isArray(payload)) {
@@ -434,12 +445,16 @@ export async function generateContent(work: string, days: number): Promise<strin
 export async function generateContentFromLastWeek(
   lastWeekContents: PreviousWeekContent[],
   targetWeekdays: string[],
+  minLength = DEFAULT_MIN_CONTENT_LENGTH,
+  maxLength = DEFAULT_MAX_CONTENT_LENGTH,
 ): Promise<string[]> {
+  const lengths = normalizeContentLengthRange(minLength, maxLength);
   const payload = await backendJsonRequest<unknown>('/timesheet/generate', {
     method: 'POST',
     body: JSON.stringify({
       work: '根据上周填报内容生成',
       days: targetWeekdays.length,
+      ...lengths,
       lastWeekContents,
       targetWeekdays,
     }),

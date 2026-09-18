@@ -6,8 +6,15 @@ import { useHomeStore } from '../../stores/home';
 import { buildWorkTypeOptions } from '../../utils/work-types';
 
 const homeStore = useHomeStore();
-const { projects, weekFillDefaults, weekTheme, isWeekFillGenerating, editableDates } =
-  storeToRefs(homeStore);
+const {
+  projects,
+  weekFillDefaults,
+  weekTheme,
+  weekFillMinContentLength,
+  weekFillMaxContentLength,
+  isWeekFillGenerating,
+  editableDates,
+} = storeToRefs(homeStore);
 
 const workTypeOptions = computed(() =>
   buildWorkTypeOptions(homeStore.getWorkTypesForProject(weekFillDefaults.value.projectId)),
@@ -29,6 +36,14 @@ function onHoursInput(event: Event): void {
 
 function onThemeInput(event: Event): void {
   homeStore.setWeekTheme((event.target as HTMLInputElement).value);
+}
+
+function onMinContentLengthInput(event: Event): void {
+  homeStore.setWeekFillMinContentLength(Number((event.target as HTMLInputElement).value));
+}
+
+function onMaxContentLengthInput(event: Event): void {
+  homeStore.setWeekFillMaxContentLength(Number((event.target as HTMLInputElement).value));
 }
 
 function onGenerate(): void {
@@ -82,6 +97,26 @@ function toggleMobileFields(): void {
         </select>
         <span class="wf-toolbar__label">工时</span>
         <input type="number" min="0.5" step="0.5" :value="weekFillDefaults.hours" @input="onHoursInput" />
+        <div class="wf-toolbar__length">
+          <span class="wf-toolbar__label">AI生成字数</span>
+          <input
+            aria-label="最小字数"
+            type="number"
+            min="1"
+            max="200"
+            :value="weekFillMinContentLength"
+            @change="onMinContentLengthInput"
+          />
+          <span aria-hidden="true">至</span>
+          <input
+            aria-label="最大字数"
+            type="number"
+            min="1"
+            max="200"
+            :value="weekFillMaxContentLength"
+            @change="onMaxContentLengthInput"
+          />
+        </div>
       </div>
 
       <div class="wf-toolbar__theme">
@@ -161,9 +196,19 @@ function toggleMobileFields(): void {
   color: var(--color-text-primary);
 }
 
-.wf-toolbar__theme input {
+.wf-toolbar__theme > input {
   flex: 1;
   min-width: 12rem;
+}
+
+.wf-toolbar__length {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.wf-toolbar__length input {
+  width: 4.5rem;
 }
 
 .wf-toolbar__generate {
@@ -253,8 +298,16 @@ function toggleMobileFields(): void {
     align-items: stretch;
   }
 
-  .wf-toolbar__theme input {
+  .wf-toolbar__theme > input {
     min-width: 0;
+  }
+
+  .wf-toolbar__length {
+    width: 100%;
+  }
+
+  .wf-toolbar__length input {
+    width: 5.5rem;
   }
 
   .wf-toolbar__actions {

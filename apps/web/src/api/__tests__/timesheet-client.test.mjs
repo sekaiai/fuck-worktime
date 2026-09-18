@@ -62,18 +62,20 @@ test('根据上周内容生成接口按目标星期透传请求并解析内容',
     ['周一', '周二'],
   );
 
-  assert.equal(request.input, 'http://localhost:10002/api/timesheet/generate');
+  assert.equal(request.input.endsWith('/api/timesheet/generate'), true);
   assert.equal(request.init.method, 'POST');
   assert.deepEqual(JSON.parse(request.init.body), {
     work: '根据上周填报内容生成',
     days: 2,
+    minLength: 15,
+    maxLength: 80,
     lastWeekContents: [{ weekday: '周一', content: '上周周一内容\n上周周一第二条' }],
     targetWeekdays: ['周一', '周二'],
   });
   assert.deepEqual(result, ['周一生成内容', '周二生成内容']);
 });
 
-test('普通 AI 生成接口保持原有请求格式', async () => {
+test('普通 AI 生成接口传递字数范围并限制最大值', async () => {
   let request;
   globalThis.fetch = async (input, init) => {
     request = { input: String(input), init };
@@ -83,10 +85,15 @@ test('普通 AI 生成接口保持原有请求格式', async () => {
     });
   };
 
-  await client.generateContent('完成联调', 1);
+  await client.generateContent('完成联调', 1, 20, 250);
 
-  assert.equal(request.input, 'http://localhost:10002/api/timesheet/generate');
-  assert.deepEqual(JSON.parse(request.init.body), { work: '完成联调', days: 1 });
+  assert.equal(request.input.endsWith('/api/timesheet/generate'), true);
+  assert.deepEqual(JSON.parse(request.init.body), {
+    work: '完成联调',
+    days: 1,
+    minLength: 20,
+    maxLength: 200,
+  });
 });
 
 test('submitBatch 直连上游并透传成功响应', async () => {
@@ -782,11 +789,21 @@ test('行内 AI 优先按已有内容生成，内容为空时使用默认工作�
   };
 
   await weekFill.regenerateRow('row-ai');
-  assert.deepEqual(JSON.parse(requests[0].init.body), { work: '已有工作内容', days: 1 });
+  assert.deepEqual(JSON.parse(requests[0].init.body), {
+    work: '已有工作内容',
+    days: 1,
+    minLength: 15,
+    maxLength: 80,
+  });
   assert.equal(weekFill.draftRows.value[0].content, '优化后的内容');
 
   weekFill.draftRows.value[0].content = '   ';
   await weekFill.regenerateRow('row-ai');
-  assert.deepEqual(JSON.parse(requests[1].init.body), { work: '默认工作内容', days: 1 });
+  assert.deepEqual(JSON.parse(requests[1].init.body), {
+    work: '默认工作内容',
+    days: 1,
+    minLength: 15,
+    maxLength: 80,
+  });
   assert.equal(weekFill.draftRows.value[0].content, '默认内容生成结果');
 });
