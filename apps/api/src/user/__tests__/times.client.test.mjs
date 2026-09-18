@@ -13,7 +13,7 @@ const bundle = await build({
       setup(buildContext) {
         const stubs = new Map([
           ['@nestjs/common', 'export const Injectable = () => (target) => target;'],
-          ['axios', 'export default { create: () => ({ get: async () => ({ status: 200, data: {} }) }), isAxiosError: () => false };'],
+          ['axios', 'export default { create: () => ({ get: async () => ({ status: 200, data: {} }) }), isAxiosError: (error) => error?.isAxiosError === true };'],
           ['https', 'export class Agent {}'],
         ]);
 
@@ -89,4 +89,25 @@ test('ping 不使用响应内容判断登录状态', async () => {
     statusCode: 200,
     data: responseData,
   });
+});
+
+test('Axios 错误统一保留 HTTP 状态和响应内容', async () => {
+  const responseData = { message: '上游错误' };
+  const client = createClient({ status: 200, data: {} });
+  client.client = {
+    get: async () => {
+      throw { isAxiosError: true, message: 'request failed', response: { status: 502, data: responseData } };
+    },
+  };
+
+  await assert.rejects(
+    client.ping('Bearer test-token'),
+    (error) => {
+      assert.equal(error instanceof clientModule.TimesClientError, true);
+      assert.equal(error.message, '心跳请求失败（HTTP 502）');
+      assert.equal(error.statusCode, 502);
+      assert.deepEqual(error.responseData, responseData);
+      return true;
+    },
+  );
 });

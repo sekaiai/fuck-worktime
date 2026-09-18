@@ -85,10 +85,6 @@ export class TimesClient {
       return this.formatAxiosError(error, fallbackMessage);
     }
 
-    if (error instanceof Error && error.message) {
-      return new TimesClientError(fallbackMessage);
-    }
-
     return new TimesClientError(fallbackMessage);
   }
 
@@ -96,31 +92,11 @@ export class TimesClient {
     const status = error.response?.status;
     const responseData = error.response?.data;
 
-    if (typeof responseData === 'string' && responseData.trim()) {
-      return new TimesClientError(
-        status ? `${fallbackMessage}（HTTP ${status}）` : fallbackMessage,
-        status,
-        responseData,
-      );
-    }
-
-    if (responseData && typeof responseData === 'object') {
-      return new TimesClientError(
-        status ? `${fallbackMessage}（HTTP ${status}）` : fallbackMessage,
-        status,
-        responseData,
-      );
-    }
-
-    if (error.message) {
-      return new TimesClientError(
-        status ? `${fallbackMessage}（HTTP ${status}）` : fallbackMessage,
-        status,
-        responseData,
-      );
-    }
-
-    return new TimesClientError(fallbackMessage, status, responseData);
+    return new TimesClientError(
+      status ? `${fallbackMessage}（HTTP ${status}）` : fallbackMessage,
+      status,
+      responseData,
+    );
   }
 
   private asRecord(value: unknown): Record<string, unknown> | null {

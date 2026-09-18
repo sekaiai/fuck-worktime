@@ -50,17 +50,7 @@ export class AiService {
     ];
 
     try {
-      const response = await axios.post<AiChatResponse>(
-        config.apiUrl,
-        { model: config.model, messages },
-        {
-          headers: {
-            Authorization: `Bearer ${config.apiKey}`,
-            'Content-Type': 'application/json',
-          },
-          timeout: AI_REQUEST_TIMEOUT_MS,
-        },
-      );
+      const response = await this.postChat(config, messages);
 
       const rawContent = response.data.choices[0]?.message?.content || '';
       return this.cleanContent(rawContent, days);
@@ -97,17 +87,7 @@ export class AiService {
     ];
 
     try {
-      const response = await axios.post<AiChatResponse>(
-        config.apiUrl,
-        { model: config.model, messages },
-        {
-          headers: {
-            Authorization: `Bearer ${config.apiKey}`,
-            'Content-Type': 'application/json',
-          },
-          timeout: AI_REQUEST_TIMEOUT_MS,
-        },
-      );
+      const response = await this.postChat(config, messages);
 
       return this.cleanContent(response.data.choices[0]?.message?.content || '', targetWeekdays.length);
     } catch (error) {
@@ -131,6 +111,23 @@ export class AiService {
     }
 
     return { apiUrl, apiKey, model };
+  }
+
+  private postChat(
+    config: { apiUrl: string; apiKey: string; model: string },
+    messages: AiChatMessage[],
+  ) {
+    return axios.post<AiChatResponse>(
+      config.apiUrl,
+      { model: config.model, messages },
+      {
+        headers: {
+          Authorization: `Bearer ${config.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        timeout: AI_REQUEST_TIMEOUT_MS,
+      },
+    );
   }
 
   private cleanContent(raw: string, expectedCount: number): string[] {
