@@ -31,6 +31,18 @@ export class GenerateContentDto {
   @Max(7)
   days!: number;
 
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  minLength?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  maxLength?: number;
+
   /** 按星期归并的上周填报内容；存在时启用上周参考生成模式。 */
   @IsOptional()
   @IsArray()

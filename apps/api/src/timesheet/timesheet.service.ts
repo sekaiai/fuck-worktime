@@ -59,16 +59,23 @@ export class TimesheetService {
     days: number,
     lastWeekContents?: PreviousWeekContentDto[],
     targetWeekdays?: string[],
+    minLength?: number,
+    maxLength?: number,
   ): Promise<string[]> {
     if (lastWeekContents || targetWeekdays) {
       if (!lastWeekContents || !targetWeekdays || targetWeekdays.length !== days) {
         throw new BadRequestException('上周参考内容与目标星期必须完整且数量一致');
       }
 
-      return this.aiService.generateWorkContentsFromLastWeek(lastWeekContents, targetWeekdays);
+      return this.aiService.generateWorkContentsFromLastWeek(
+        lastWeekContents,
+        targetWeekdays,
+        minLength,
+        maxLength,
+      );
     }
 
-    return this.aiService.generateWorkContents(work, days);
+    return this.aiService.generateWorkContents(work, days, minLength, maxLength);
   }
 
   async getProjects(token: string): Promise<ProjectDto[]> {

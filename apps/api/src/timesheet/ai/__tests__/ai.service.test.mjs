@@ -85,3 +85,12 @@ test('上周参考生成使用相同配置并要求随机 15-80 字内容', asyn
   assert.equal(options.timeout, 90_000);
   assert.match(body.messages[0].content, /随机控制在15-80字之间/);
 });
+
+test('自定义字数范围限制最大值为 200', async () => {
+  const service = createService();
+
+  await service.generateWorkContents('完成联调', 1, 20, 250);
+
+  const [, body] = aiModule.calls[0];
+  assert.match(body.messages[0].content, /20～200 个中文字符/);
+});

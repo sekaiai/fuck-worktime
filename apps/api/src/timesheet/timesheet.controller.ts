@@ -63,6 +63,8 @@ export class TimesheetController {
       data.days,
       data.lastWeekContents,
       data.targetWeekdays,
+      data.minLength,
+      data.maxLength,
     );
   }
 
