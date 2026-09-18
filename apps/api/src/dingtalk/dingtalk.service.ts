@@ -37,8 +37,14 @@ export class DingtalkService {
   private readonly sessions = new Map<string, LoginSession>();
   private readonly refreshPromises = new Map<string, Promise<UserInfoData>>();
   private readonly tokenRefreshPromises = new Map<string, Promise<string | null>>();
+  private readonly userInfoCache = new Map<string, { data: UserInfoData; at: number }>();
   private qrcodeInitializations = 0;
-  private readonly TIMEOUT_MS = 60000;
+  // ponytail: 180s 覆盖移动端"保存二维码→切钉钉→长按识别→确认→切回"全程，实测不够再调
+  private readonly TIMEOUT_MS = 180000;
+  // ponytail: 60s 内重复的 /user 直接返回缓存，页面刷新场景毫秒级恢复，不再触发上游验证
+  private readonly USER_INFO_CACHE_TTL_MS = 60_000;
+  // ponytail: 重登 55s + getInfo 8s×2 ≈ 71s，必须压在前端 90s 超时之内
+  private readonly REFRESH_DING_AUTH_TIMEOUT_MS = 55_000;
   private readonly LOGIN_BUTTON_SELECTORS = [
     '.app-page-curr div.module-confirm-button.base-comp-button.base-comp-button-type-primary:has-text("立即登录")',
     '.app-page-curr div.module-confirm-button:has-text("立即登录")'
@@ -291,10 +297,10 @@ export class DingtalkService {
   ): Promise<{ userId: string; token: string } | null> {
     return new Promise<{ userId: string; token: string } | null>((resolve) => {
       const timeout = setTimeout(() => {
-        this.logger.warn('[ding-auth] 等待超时（60秒），未捕获到响应');
+        this.logger.warn('[ding-auth] 等待超时，未捕获到响应');
         cleanup();
         resolve(null);
-      }, 60000);
+      }, this.TIMEOUT_MS);
 
       const responseHandler = async (response: import('playwright').Response) => {
         const url = response.url();
@@ -343,6 +349,7 @@ export class DingtalkService {
             updatedAt: new Date().toISOString(),
             status: 'logged_in',
           });
+          this.userInfoCache.delete(body.userId);
 
           this.logger.log(`[ding-auth] 用户 ${body.userId} 数据已保存`);
 
@@ -373,7 +380,7 @@ export class DingtalkService {
    * @param dingAuthPromise - 已注册的 ding-auth 响应 Promise
    *
    * 监听机制：
-   * 1. 设置 60 秒超时定时器
+   * 1. 设置扫码等待超时定时器（TIMEOUT_MS）
    * 2. 等待 dingAuthPromise 获取 userId 和 token
    * 3. 检测到登录成功后保存数据并清理资源
    */
@@ -387,7 +394,7 @@ export class DingtalkService {
     const timeout = setTimeout(async () => {
       if (session.status === 'waiting') {
         session.status = 'timeout';
-        this.logger.warn(`[monitorLogin] 超时（60秒），taskId=${taskId}`);
+        this.logger.warn(`[monitorLogin] 超时（${this.TIMEOUT_MS / 1000}秒），taskId=${taskId}`);
         await this.cleanup(taskId);
       }
     }, this.TIMEOUT_MS);
@@ -436,12 +443,19 @@ export class DingtalkService {
   }
 
   async getUserByUserId(userId: string): Promise<UserInfoData | null> {
+    const cached = this.readUserInfoCache(userId);
+    if (cached) {
+      return cached;
+    }
+
     const record = await this.dingtalkStore.getUser(userId);
     if (!record) {
       return null;
     }
 
-    return this.resolveUserInfo(record, true);
+    const info = await this.resolveUserInfo(record, true);
+    this.writeUserInfoCache(info);
+    return info;
   }
 
   async getUserByPhone(phone: string): Promise<UserInfoData | null> {
@@ -459,7 +473,30 @@ export class DingtalkService {
       return null;
     }
 
-    return this.resolveUserInfo(matchedRecord);
+    const cached = this.readUserInfoCache(matchedRecord.userId);
+    if (cached) {
+      return cached;
+    }
+
+    const info = await this.resolveUserInfo(matchedRecord);
+    this.writeUserInfoCache(info);
+    return info;
+  }
+
+  private readUserInfoCache(userId: string): UserInfoData | null {
+    const entry = this.userInfoCache.get(userId);
+    if (!entry) {
+      return null;
+    }
+    if (Date.now() - entry.at > this.USER_INFO_CACHE_TTL_MS) {
+      this.userInfoCache.delete(userId);
+      return null;
+    }
+    return entry.data;
+  }
+
+  private writeUserInfoCache(info: UserInfoData): void {
+    this.userInfoCache.set(info.userId, { data: info, at: Date.now() });
   }
 
   private async fetchUserProfile(token: string): Promise<{ nickname: string; phone: string; department: string }> {
@@ -546,14 +583,7 @@ export class DingtalkService {
 
     const refreshedToken = await this.refreshUserToken(record.userId);
     if (!refreshedToken) {
-      const expiredRecord =
-        (await this.dingtalkStore.updateUserStatusIfTokenMatches(record.userId, record.token, 'expired')) ??
-        (await this.dingtalkStore.getUser(record.userId)) ?? {
-          ...refreshingRecord,
-          status: 'expired' satisfies DingtalkLoginStatus,
-        };
-
-      return this.toUserInfo(expiredRecord);
+      return this.fallbackToCachedSession(record);
     }
 
     const refreshedRecord = await this.dingtalkStore.getUser(record.userId);
@@ -570,18 +600,21 @@ export class DingtalkService {
       return latestUserInfo;
     }
 
-    const expiredRecord =
-      (await this.dingtalkStore.updateUserStatusIfTokenMatches(
-        record.userId,
-        refreshedRecord.token,
-        'expired',
-      )) ??
-      (await this.dingtalkStore.getUser(record.userId)) ?? {
-        ...refreshedRecord,
-        status: 'expired' satisfies DingtalkLoginStatus,
-      };
+    return this.fallbackToCachedSession(refreshedRecord);
+  }
 
-    return this.toUserInfo(expiredRecord);
+  private async fallbackToCachedSession(candidate: DingtalkUserRecord): Promise<UserInfoData> {
+    if (!candidate.token.trim()) {
+      const expiredRecord =
+        (await this.dingtalkStore.updateUserStatusIfTokenMatches(candidate.userId, candidate.token, 'expired')) ??
+        (await this.dingtalkStore.getUser(candidate.userId));
+      return this.toUserInfo(expiredRecord ?? { ...candidate, status: 'expired' satisfies DingtalkLoginStatus });
+    }
+
+    const restored =
+      (await this.dingtalkStore.updateUserStatusIfTokenMatches(candidate.userId, candidate.token, 'logged_in')) ??
+      (await this.dingtalkStore.getUser(candidate.userId));
+    return this.toUserInfo(restored ?? { ...candidate, status: 'logged_in' satisfies DingtalkLoginStatus });
   }
 
   private toUserInfo(record: DingtalkUserRecord): UserInfoData {
@@ -657,7 +690,16 @@ export class DingtalkService {
         }
       }
 
-      const authResult = await dingAuthPromise;
+      let refreshDingAuthTimeout: NodeJS.Timeout | undefined;
+      const authResult = await Promise.race([
+        dingAuthPromise,
+        new Promise<null>((resolve) => {
+          refreshDingAuthTimeout = setTimeout(() => resolve(null), this.REFRESH_DING_AUTH_TIMEOUT_MS);
+        }),
+      ]);
+      if (refreshDingAuthTimeout) {
+        clearTimeout(refreshDingAuthTimeout);
+      }
       return authResult?.token ?? null;
     } catch (error) {
       this.logger.warn(

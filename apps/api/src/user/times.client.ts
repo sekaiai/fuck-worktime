@@ -43,6 +43,8 @@ export class TimesClient {
         headers: {
           Authorization: authorization,
         },
+        // ponytail: getInfo 是轻接口，8s 失败即走重登链，保证 /user 总时长压在前端 90s 内
+        timeout: 8000,
       });
 
       const responseRecord = this.asRecord(response.data);
