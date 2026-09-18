@@ -3,8 +3,6 @@ import { computed, shallowRef } from 'vue';
 import { getProjects, getWorkTypes } from '../api/timesheet-client';
 import type { Project, WorkTypeNode } from '../types/timesheet';
 import { getProjectsCacheKey, getSessionCache, getWorkTypesCacheKey, setSessionCache } from '../utils/cache';
-import { buildWorkTypeGroups, findWorkTypeById } from '../utils/work-types';
-import type { WorkTypeGroup } from '../utils/work-types';
 
 export function useProjectCatalog() {
   const projects = shallowRef<Project[]>([]);
@@ -47,14 +45,6 @@ export function useProjectCatalog() {
     return workTypeMap.value[projectId] ?? [];
   }
 
-  function getWorkTypeGroups(workTypes: WorkTypeNode[]): WorkTypeGroup[] {
-    return buildWorkTypeGroups(workTypes);
-  }
-
-  function findWorkType(groups: WorkTypeGroup[], itemId: string) {
-    return findWorkTypeById(groups, itemId);
-  }
-
   return {
     projects,
     isProjectsLoading,
@@ -62,7 +52,5 @@ export function useProjectCatalog() {
     loadProjectsByUser,
     loadWorkTypesByProject,
     getWorkTypesForProject,
-    getWorkTypeGroups,
-    findWorkType,
   };
 }

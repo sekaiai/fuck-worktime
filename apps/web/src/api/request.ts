@@ -1,5 +1,3 @@
-import { getLocalStorage } from '../utils/cache';
-
 export interface ApiEnvelope<T> {
   code: number;
   msg: string;
@@ -39,10 +37,6 @@ let authGate: Promise<unknown> | null = null;
  */
 export const DEFAULT_TIMEOUT_MS = 15_000;
 
-export function getApiBase(): string {
-  return API_BASE;
-}
-
 export function setAuthToken(token: string): void {
   authToken = token.trim();
 }
@@ -57,10 +51,6 @@ export function clearAuthToken(): void {
 
 export function setAuthRequestGate(promise: Promise<unknown> | null): void {
   authGate = promise;
-}
-
-export function getStoredUserId(): string | null {
-  return getLocalStorage('userId');
 }
 
 function shouldBypassAuthGate(path: string): boolean {

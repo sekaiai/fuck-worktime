@@ -12,6 +12,7 @@ import { getAutoFillConfig, getTimingList } from '../api/timesheet-client';
 import { getErrorMessage } from '../api/request';
 import { getWeekStart, getWeekdayLabel, shiftDateKeyByDays } from '../utils/date';
 import { createDeferredRemoteRefresh } from '../utils/remote-refresh';
+import { buildWorkTypeGroups, findWorkTypeById } from '../utils/work-types';
 import type { AutoFillConfig } from '../types/auto-fill';
 import type { PreviousWeekContent, TimingRecord } from '../types/timesheet';
 
@@ -35,8 +36,8 @@ export const useHomeStore = defineStore('home', () => {
   // Auto fill composable
   const autoFill = useAutoFill({
     projects: () => projectCatalog.projects.value,
-    getWorkTypeGroups: projectCatalog.getWorkTypeGroups,
-    findWorkType: projectCatalog.findWorkType,
+    getWorkTypeGroups: buildWorkTypeGroups,
+    findWorkType: findWorkTypeById,
     loadWorkTypesByProject: projectCatalog.loadWorkTypesByProject,
     loadAutoFillConfig: getAutoFillConfig,
     getUserId: () => authStore.userId,

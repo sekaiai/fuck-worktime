@@ -45,10 +45,6 @@ export function getSessionCache<T>(key: string): T | null {
   }
 }
 
-export function removeSessionCache(key: string): void {
-  sessionStorage.removeItem(CACHE_PREFIX + key);
-}
-
 export function clearSessionCache(): void {
   const keysToRemove: string[] = [];
   for (let index = 0; index < sessionStorage.length; index += 1) {

@@ -4,44 +4,6 @@ import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching';
 
 declare let self: ServiceWorkerGlobalScope;
 
-interface PushMessagePayload {
-  title?: string;
-  body?: string;
-  url?: string;
-}
-
-function normalizeUrl(rawUrl: unknown) {
-  return typeof rawUrl === 'string' && rawUrl.trim() ? rawUrl : '/';
-}
-
-function parsePushPayload(data: PushEvent['data']) {
-  if (!data) {
-    return {
-      title: '云上工时',
-      body: '你有一条新的通知。',
-      url: '/',
-    };
-  }
-
-  try {
-    const payload = data.json() as PushMessagePayload;
-
-    return {
-      title: payload.title?.trim() || '云上工时',
-      body: payload.body?.trim() || '你有一条新的通知。',
-      url: normalizeUrl(payload.url),
-    };
-  } catch {
-    const text = data.text();
-
-    return {
-      title: '云上工时',
-      body: text.trim() || '你有一条新的通知。',
-      url: '/',
-    };
-  }
-}
-
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
 
