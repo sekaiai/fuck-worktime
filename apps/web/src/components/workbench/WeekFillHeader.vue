@@ -365,9 +365,6 @@ onMounted(async () => {
     padding-top: var(--safe-top);
   }
 
-  .wfh-range{
-    display: none;
-  }
 
   .wfh-bar__inner {
     padding: 0.45rem 0.9rem;
@@ -391,7 +388,7 @@ onMounted(async () => {
   }
 
   .wfh-range {
-    font-size: 0.85rem;
+    font-size: 0.75rem;
   }
 
   .wfh-divider {
