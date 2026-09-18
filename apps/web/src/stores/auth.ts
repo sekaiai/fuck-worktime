@@ -101,13 +101,23 @@ export const useAuthStore = defineStore('auth', () => {
       return { ok: false, status: 'not_found', userId: null };
     }
 
-    return runAuthTask(async () => {
+    const attemptOnce = async (): Promise<HydrateResult> => {
       try {
         const response = await getUserByUserId(targetUserId);
         return finalizeHydration(response.data);
       } catch {
         return { ok: false, status: 'error', userId: targetUserId };
       }
+    };
+
+    return runAuthTask(async () => {
+      const result = await attemptOnce();
+      if (result.ok || result.status !== 'error') {
+        return result;
+      }
+      // 上游偶发抖动或后端 Cookie 重登较慢时会超时报错，等待后重试一次再判失败
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      return attemptOnce();
     });
   }
 
@@ -117,13 +127,22 @@ export const useAuthStore = defineStore('auth', () => {
       return { ok: false, status: 'not_found', userId: null };
     }
 
-    return runAuthTask(async () => {
+    const attemptOnce = async (): Promise<HydrateResult> => {
       try {
         const response = await getUserByPhone(normalizedPhone);
         return finalizeHydration(response.data);
       } catch {
         return { ok: false, status: 'error', userId: null };
       }
+    };
+
+    return runAuthTask(async () => {
+      const result = await attemptOnce();
+      if (result.ok || result.status !== 'error') {
+        return result;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      return attemptOnce();
     });
   }
 

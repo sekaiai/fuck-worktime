@@ -34,11 +34,11 @@ const heroCopy = computed(() =>
   '主要功能是AI填补、自动填报。这玩意儿只是为了方便我自己填报用的，我不会收集你的任何信息，拿来也没用。',
 );
 
-const cardTitle = computed(() => isMobile.value ? '手机号登录' : '扫码登录');
+const cardTitle = '扫码登录';
 
 const statusLabel = computed(() => {
   if (status.value === 'loading') {
-    return isMobile.value ? '待输入' : '准备中';
+    return '准备中';
   }
   if (status.value === 'waiting') {
     return loginState.value === 'auto_login' ? '自动恢复' : '等待处理';
@@ -57,22 +57,21 @@ const hintText = computed(() => {
     return '登录成功，正在恢复用户信息。';
   }
 
-  if (isMobile.value) {
-    if (status.value === 'error') {
-      return message.value || '请输入手机号后重试。';
+  if (status.value === 'waiting') {
+    if (loginState.value === 'auto_login') {
+      return '系统正在复用当前钉钉登录状态，授权成功后会自动跳转。';
     }
-
-    if (isExpired.value) {
-      return '如果提示已失效，请在电脑端重新扫码登录。';
-    }
-
-    return '请先在电脑端钉钉扫码登录，然后在这里输入手机号恢复登录状态。';
+    return isMobile.value
+      ? '长按保存上方二维码图片，在钉钉中长按识别（或扫一扫 → 相册选图），确认后回到本页等待自动跳转。'
+      : '请使用钉钉扫码完成授权，成功后会自动恢复数据。';
   }
 
-  if (status.value === 'waiting') {
-    return loginState.value === 'auto_login'
-      ? '系统正在复用当前钉钉登录状态，授权成功后会自动跳转。'
-      : '请使用钉钉扫码完成授权，成功后会自动恢复数据。';
+  if (status.value === 'timeout') {
+    return '二维码已过期，请刷新后重试。';
+  }
+
+  if (status.value === 'error') {
+    return message.value || '登录失败，请稍后重试。';
   }
 
   return message.value || '如页面停滞，可手动刷新二维码重试。';
@@ -115,10 +114,10 @@ async function finishLogin(targetUserId: string): Promise<void> {
 }
 
 /**
- * 轮询上限：约 2 分钟（60 次 × 2 秒），超过则转为 timeout 状态，
+ * 轮询上限：约 3 分钟（90 次 × 2 秒），与后端扫码等待窗口（TIMEOUT_MS）对齐，
  * 避免后端持续返回 waiting 时无限轮询。
  */
-const MAX_POLL_ATTEMPTS = 60;
+const MAX_POLL_ATTEMPTS = 90;
 const POLL_INTERVAL_MS = 2000;
 
 async function startPolling(): Promise<void> {
@@ -143,7 +142,7 @@ async function startPolling(): Promise<void> {
         clearTimer();
         status.value = 'success';
         await finishLogin(result.userId);
-      } else if (result.status === 'timeout') {
+      } else if (result.status === 'timeout' || result.status === 'not_found') {
         clearTimer();
         status.value = 'timeout';
         message.value = '二维码已过期，请刷新后重新扫码。';
@@ -161,14 +160,6 @@ async function startPolling(): Promise<void> {
 }
 
 async function loadQrcode(): Promise<void> {
-  if (isMobile.value) {
-    status.value = 'loading';
-    message.value = '';
-    qrcode.value = '';
-    taskId.value = '';
-    return;
-  }
-
   clearTimer();
   status.value = 'loading';
   message.value = '';
@@ -241,12 +232,33 @@ onUnmounted(() => {
         <span v-if="statusLabel" class="login-card__badge" :class="`is-${status}`">{{ statusLabel }}</span>
       </div>
 
-      <!-- 手机端：手机号登录 + 前置说明 -->
+      <!-- 扫码区（两端共用）：桌面端用钉钉扫一扫，手机端保存图片后长按识别 -->
+      <div class="login-card__frame">
+        <div v-if="status === 'loading'" class="login-card__state">正在获取二维码...</div>
+        <img v-else-if="qrcode" :src="`data:image/png;base64,${qrcode}`" alt="钉钉登录二维码" />
+        <div v-else-if="loginState === 'auto_login' && status === 'waiting'" class="login-card__state">
+          检测到已登录状态，正在自动完成授权...
+        </div>
+        <div v-else class="login-card__state">{{ message || '二维码暂不可用。' }}</div>
+      </div>
+
+      <p class="login-card__hint">{{ hintText }}</p>
+
+      <button
+        class="login-card__button"
+        type="button"
+        :disabled="status === 'loading'"
+        @click="loadQrcode"
+      >
+        {{ status === 'loading' ? '处理中...' : '刷新二维码' }}
+      </button>
+
+      <!-- 手机端兜底：手机号恢复登录 -->
       <div v-if="isMobile" class="login-card__form">
         <div class="login-card__notice">
-          <p class="login-card__notice-title">使用须知</p>
+          <p class="login-card__notice-title">识别不了二维码？</p>
           <p class="login-card__notice-text">
-            手机端无法直接注册登录。请先在<strong>电脑端浏览器</strong>打开系统，使用钉钉扫码完成首次登录，然后在这里输入手机号恢复登录状态。
+            可先在<strong>电脑端</strong>扫码登录一次，然后在这里输入手机号恢复登录状态。
           </p>
         </div>
 
@@ -268,28 +280,6 @@ onUnmounted(() => {
           {{ isLoading ? '处理中...' : '手机号登录' }}
         </button>
       </div>
-
-      <!-- 桌面端：扫码登录 -->
-      <div v-else class="login-card__frame">
-        <div v-if="status === 'loading'" class="login-card__state">正在获取二维码...</div>
-        <img v-else-if="qrcode" :src="`data:image/png;base64,${qrcode}`" alt="钉钉登录二维码" />
-        <div v-else-if="loginState === 'auto_login' && status === 'waiting'" class="login-card__state">
-          检测到已登录状态，正在自动完成授权...
-        </div>
-        <div v-else class="login-card__state">{{ message || '二维码暂不可用。' }}</div>
-      </div>
-
-      <p class="login-card__hint">{{ hintText }}</p>
-
-      <button
-        v-if="!isMobile"
-        class="login-card__button"
-        type="button"
-        :disabled="status === 'loading'"
-        @click="loadQrcode"
-      >
-        {{ status === 'loading' ? '处理中...' : '刷新二维码' }}
-      </button>
     </section>
   </main>
 </template>
