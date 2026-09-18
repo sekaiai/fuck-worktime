@@ -25,7 +25,11 @@ export function getErrorMessage(error: unknown, fallback: string): string {
 
 // 使用可选链：Vite dev/build 下 import.meta.env 恒存在，语义与直接取值一致；
 // Node 测试环境（esbuild bundle 不注入 env）下安全回退到 PROD 分支。
-const API_BASE = (import.meta.env.PROD ? '/api' : 'http://localhost:10002/api');
+// ponytail: dev 下 API 主机必须跟随页面主机（location.hostname），
+// 电脑 IP 一变（DHCP/换网）硬编码就会全站请求超时，真机访问也永远对不上。
+const API_BASE = (import.meta.env.PROD || typeof window === 'undefined'
+  ? '/api'
+  : `http://${window.location.hostname}:10002/api`);
 let authToken = '';
 let authGate: Promise<unknown> | null = null;
 
@@ -99,6 +103,17 @@ export function createTimeoutSignal(
     signal: controller.signal,
     cleanup: () => clearTimeout(timer),
   };
+}
+
+// ponytail: AbortSignal.timeout 需要 Chrome 103+，钉钉内置 WebView 老内核没有，
+// 用 AbortController + setTimeout 等价实现；连 AbortController 都没有则放弃超时保护。
+export function timeoutSignal(ms: number): AbortSignal | undefined {
+  if (typeof AbortController === 'undefined') {
+    return undefined;
+  }
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
 }
 
 /**

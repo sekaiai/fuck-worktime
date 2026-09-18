@@ -1,4 +1,4 @@
-import { apiRequest } from './request';
+import { apiRequest, timeoutSignal } from './request';
 
 export interface QrcodeResult {
   taskId: string;
@@ -30,7 +30,7 @@ export async function getQrcode(): Promise<QrcodeResult> {
     qrcode?: string;
     qrcodeBase64?: string;
     loginState?: 'qrcode' | 'auto_login';
-  }>('/dingtalk/qrcode');
+  }>('/dingtalk/qrcode', { signal: timeoutSignal(LOGIN_FLOW_TIMEOUT_MS) });
 
   return {
     taskId: response.data.taskId,
@@ -46,14 +46,19 @@ export async function pollStatus(taskId: string): Promise<LoginStatusResult> {
   return response.data;
 }
 
+// 登录/恢复流程覆盖后端最坏路径：getInfo 8s + Cookie 重登 55s + getInfo 8s ≈ 71s
+const LOGIN_FLOW_TIMEOUT_MS = 90_000;
+
 export async function getUserByUserId(userId: string) {
   return apiRequest<UserByUserIdResult | null>(
     `/dingtalk/user?userId=${encodeURIComponent(userId)}`,
+    { signal: timeoutSignal(LOGIN_FLOW_TIMEOUT_MS) },
   );
 }
 
 export async function getUserByPhone(phone: string) {
   return apiRequest<UserByUserIdResult | null>(
     `/dingtalk/user-by-phone?phone=${encodeURIComponent(phone)}`,
+    { signal: timeoutSignal(LOGIN_FLOW_TIMEOUT_MS) },
   );
 }
