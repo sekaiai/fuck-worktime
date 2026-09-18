@@ -112,6 +112,8 @@ onMounted(async () => {
           </span>
         </button>
 
+
+
         <RouterLink to="/notifications" class="wfh-notify" title="通知管理">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M18 8a6 6 0 1 0-12 0c0 5-2 6-2 6h16s-2-1-2-6" stroke-linecap="round" stroke-linejoin="round" />
@@ -120,6 +122,7 @@ onMounted(async () => {
           通知
         </RouterLink>
 
+        <p class="wfh-range mobile">{{ weekRange || '加载中…' }}</p>
         <template v-if="userMeta">
           <span class="wfh-divider" aria-hidden="true"></span>
           <p class="wfh-meta">{{ userMeta }}</p>
@@ -256,7 +259,10 @@ onMounted(async () => {
   color: var(--color-text-primary);
   white-space: nowrap;
 }
-
+.wfh-range.mobile{
+    font-size: 0.75rem;
+    display: none;
+}
 .wfh-divider {
   width: 1px;
   height: 1.4rem;
@@ -388,8 +394,12 @@ onMounted(async () => {
   }
 
   .wfh-range {
-    font-size: 0.75rem;
+    display: none;
   }
+  .wfh-range.mobile{
+    display: block;
+  }
+
 
   .wfh-divider {
     display: none;
@@ -409,6 +419,11 @@ onMounted(async () => {
   .wfh-logout {
     min-height: 36px;
     font-size: 0;
+    padding: 0.34rem 0.55rem;
+  }
+
+  .wfh-logout {
+    margin-left: auto;
   }
 
   /* 「自动填报」保留文字，仅缩小徽标字号 */

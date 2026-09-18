@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, shallowRef } from 'vue';
 import { storeToRefs } from 'pinia';
 
 import { useHomeStore } from '../../stores/home';
@@ -12,6 +12,7 @@ const { projects, weekFillDefaults, weekTheme, isWeekFillGenerating, editableDat
 const workTypeOptions = computed(() =>
   buildWorkTypeOptions(homeStore.getWorkTypesForProject(weekFillDefaults.value.projectId)),
 );
+const isMobileFieldsExpanded = shallowRef(false);
 
 function onProjectChange(event: Event): void {
   void homeStore.setWeekFillDefaultProject((event.target as HTMLSelectElement).value);
@@ -37,41 +38,61 @@ function onGenerate(): void {
 function onGenerateFromLastWeek(): void {
   void homeStore.generateWeekFillFromLastWeek();
 }
+
+function toggleMobileFields(): void {
+  isMobileFieldsExpanded.value = !isMobileFieldsExpanded.value;
+}
 </script>
 
 <template>
   <section class="wf-toolbar">
-    <div class="wf-toolbar__defaults">
-      <span class="wf-toolbar__label">项目</span>
-      <select :value="weekFillDefaults.projectId" @change="onProjectChange">
-        <option value="">选择项目</option>
-        <option v-for="project in projects" :key="project.id" :value="project.id">
-          {{ project.title }}
-        </option>
-      </select>
-      <span class="wf-toolbar__label">类型</span>
-      <select
-        :value="weekFillDefaults.itemId"
-        :disabled="!weekFillDefaults.projectId"
-        @change="onWorkTypeChange"
-      >
-        <option value="">选择工时类型</option>
-        <option v-for="option in workTypeOptions" :key="option.id" :value="option.id">
-          {{ option.name }}
-        </option>
-      </select>
-      <span class="wf-toolbar__label">工时</span>
-      <input type="number" min="0.5" step="0.5" :value="weekFillDefaults.hours" @input="onHoursInput" />
-    </div>
+    <button
+      type="button"
+      class="wf-toolbar__toggle"
+      aria-controls="week-fill-toolbar-fields"
+      :aria-expanded="isMobileFieldsExpanded"
+      @click="toggleMobileFields"
+    >
+      {{ isMobileFieldsExpanded ? '收起填写项' : '展开填写项' }}
+    </button>
 
-    <div class="wf-toolbar__theme">
-      <span class="wf-toolbar__label">工作内容</span>
-      <input
-        type="text"
-        placeholder="例如：完成工作台重构与联调"
-        :value="weekTheme"
-        @input="onThemeInput"
-      />
+    <div
+      id="week-fill-toolbar-fields"
+      class="wf-toolbar__fields"
+      :class="{ 'is-expanded': isMobileFieldsExpanded }"
+    >
+      <div class="wf-toolbar__defaults">
+        <span class="wf-toolbar__label">项目</span>
+        <select :value="weekFillDefaults.projectId" @change="onProjectChange">
+          <option value="">选择项目</option>
+          <option v-for="project in projects" :key="project.id" :value="project.id">
+            {{ project.title }}
+          </option>
+        </select>
+        <span class="wf-toolbar__label">类型</span>
+        <select
+          :value="weekFillDefaults.itemId"
+          :disabled="!weekFillDefaults.projectId"
+          @change="onWorkTypeChange"
+        >
+          <option value="">选择工时类型</option>
+          <option v-for="option in workTypeOptions" :key="option.id" :value="option.id">
+            {{ option.name }}
+          </option>
+        </select>
+        <span class="wf-toolbar__label">工时</span>
+        <input type="number" min="0.5" step="0.5" :value="weekFillDefaults.hours" @input="onHoursInput" />
+      </div>
+
+      <div class="wf-toolbar__theme">
+        <span class="wf-toolbar__label">工作内容</span>
+        <input
+          type="text"
+          placeholder="例如：完成工作台重构与联调"
+          :value="weekTheme"
+          @input="onThemeInput"
+        />
+      </div>
     </div>
 
     <div class="wf-toolbar__actions">
@@ -112,6 +133,14 @@ function onGenerateFromLastWeek(): void {
   align-items: center;
   gap: 0.5rem;
   flex-wrap: wrap;
+}
+
+.wf-toolbar__fields {
+  display: contents;
+}
+
+.wf-toolbar__toggle {
+  display: none;
 }
 
 .wf-toolbar__label {
@@ -186,6 +215,29 @@ function onGenerateFromLastWeek(): void {
   .wf-toolbar__defaults {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .wf-toolbar__toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-self: start;
+    min-height: 44px;
+    border: 0;
+    padding: 0.25rem 0;
+    background: transparent;
+    color: var(--color-primary);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .wf-toolbar__fields {
+    display: none;
+  }
+
+  .wf-toolbar__fields.is-expanded {
+    display: grid;
+    gap: 0.5rem;
   }
 
   .wf-toolbar select,
