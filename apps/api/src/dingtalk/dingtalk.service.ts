@@ -458,30 +458,31 @@ export class DingtalkService {
     return info;
   }
 
-  async getUserByPhone(phone: string): Promise<UserInfoData | null> {
-    const normalizedPhone = this.normalizePhone(phone);
-    if (!normalizedPhone) {
-      return null;
-    }
-
-    const records = Object.values(await this.dingtalkStore.readAll());
-    const matchedRecord = records.find(
-      (record) => this.normalizePhone(record.phone) === normalizedPhone,
-    );
-
-    if (!matchedRecord) {
-      return null;
-    }
-
-    const cached = this.readUserInfoCache(matchedRecord.userId);
-    if (cached) {
-      return cached;
-    }
-
-    const info = await this.resolveUserInfo(matchedRecord);
-    this.writeUserInfoCache(info);
-    return info;
-  }
+  // 手机号登录已停用：controller 的 user-by-phone 接口已注释，恢复时取消本方法注释。
+  // async getUserByPhone(phone: string): Promise<UserInfoData | null> {
+  //   const normalizedPhone = this.normalizePhone(phone);
+  //   if (!normalizedPhone) {
+  //     return null;
+  //   }
+  //
+  //   const records = Object.values(await this.dingtalkStore.readAll());
+  //   const matchedRecord = records.find(
+  //     (record) => this.normalizePhone(record.phone) === normalizedPhone,
+  //   );
+  //
+  //   if (!matchedRecord) {
+  //     return null;
+  //   }
+  //
+  //   const cached = this.readUserInfoCache(matchedRecord.userId);
+  //   if (cached) {
+  //     return cached;
+  //   }
+  //
+  //   const info = await this.resolveUserInfo(matchedRecord);
+  //   this.writeUserInfoCache(info);
+  //   return info;
+  // }
 
   private readUserInfoCache(userId: string): UserInfoData | null {
     const entry = this.userInfoCache.get(userId);

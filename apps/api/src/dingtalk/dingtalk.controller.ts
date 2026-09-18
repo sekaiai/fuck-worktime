@@ -1,6 +1,6 @@
 import { Controller, Get, Query } from '@nestjs/common';
 
-import { GetUserByPhoneQueryDto, GetUserQueryDto } from './dto/user-info.dto';
+import { GetUserQueryDto } from './dto/user-info.dto';
 import { DingtalkService } from './dingtalk.service';
 import { getChineseErrorMessage } from '../common/response-message';
 
@@ -56,20 +56,22 @@ export class DingtalkController {
     }
   }
 
-  @Get('user-by-phone')
-  async getUserByPhone(@Query() dto: GetUserByPhoneQueryDto) {
-    try {
-      const result = await this.dingtalkService.getUserByPhone(dto.phone);
-      if (!result) {
-        return { code: 404, msg: '未找到对应手机号的登录数据', data: null };
-      }
-      return { code: 200, msg: '操作成功', data: result };
-    } catch (error) {
-      return {
-        code: 500,
-        msg: getChineseErrorMessage(error, '根据手机号获取用户信息失败'),
-        data: null,
-      };
-    }
-  }
+  // 手机号登录接口已停用：前端登录页的手机号入口同步注释，防止继续暴露手机号查询能力。
+  // 恢复时取消本段注释，并还原 import 中的 GetUserByPhoneQueryDto。
+  // @Get('user-by-phone')
+  // async getUserByPhone(@Query() dto: GetUserByPhoneQueryDto) {
+  //   try {
+  //     const result = await this.dingtalkService.getUserByPhone(dto.phone);
+  //     if (!result) {
+  //       return { code: 404, msg: '未找到对应手机号的登录数据', data: null };
+  //     }
+  //     return { code: 200, msg: '操作成功', data: result };
+  //   } catch (error) {
+  //     return {
+  //       code: 500,
+  //       msg: getChineseErrorMessage(error, '根据手机号获取用户信息失败'),
+  //       data: null,
+  //     };
+  //   }
+  // }
 }

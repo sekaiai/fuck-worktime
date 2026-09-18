@@ -3,7 +3,8 @@ import { defineStore } from 'pinia';
 
 import router from '../router';
 import {
-  getUserByPhone,
+  // 手机号登录已停用：随 hydrateUserByPhone 一并注释，恢复时还原
+  // getUserByPhone,
   getUserByUserId,
   type UserByUserIdResult,
   type UserLoginStatus,
@@ -121,30 +122,31 @@ export const useAuthStore = defineStore('auth', () => {
     });
   }
 
-  async function hydrateUserByPhone(phone: string): Promise<HydrateResult> {
-    const normalizedPhone = phone.replace(/[^\d]/g, '');
-    if (!normalizedPhone) {
-      return { ok: false, status: 'not_found', userId: null };
-    }
-
-    const attemptOnce = async (): Promise<HydrateResult> => {
-      try {
-        const response = await getUserByPhone(normalizedPhone);
-        return finalizeHydration(response.data);
-      } catch {
-        return { ok: false, status: 'error', userId: null };
-      }
-    };
-
-    return runAuthTask(async () => {
-      const result = await attemptOnce();
-      if (result.ok || result.status !== 'error') {
-        return result;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      return attemptOnce();
-    });
-  }
+  // 手机号登录已停用：登录页手机号入口已注释，恢复时取消本函数与 getUserByPhone 引用。
+  // async function hydrateUserByPhone(phone: string): Promise<HydrateResult> {
+  //   const normalizedPhone = phone.replace(/[^\d]/g, '');
+  //   if (!normalizedPhone) {
+  //     return { ok: false, status: 'not_found', userId: null };
+  //   }
+  //
+  //   const attemptOnce = async (): Promise<HydrateResult> => {
+  //     try {
+  //       const response = await getUserByPhone(normalizedPhone);
+  //       return finalizeHydration(response.data);
+  //     } catch {
+  //       return { ok: false, status: 'error', userId: null };
+  //     }
+  //   };
+  //
+  //   return runAuthTask(async () => {
+  //     const result = await attemptOnce();
+  //     if (result.ok || result.status !== 'error') {
+  //       return result;
+  //     }
+  //     await new Promise((resolve) => setTimeout(resolve, 2000));
+  //     return attemptOnce();
+  //   });
+  // }
 
   async function restoreAuth(): Promise<boolean> {
     if (restorePromise) {
@@ -220,7 +222,8 @@ export const useAuthStore = defineStore('auth', () => {
     isRestoring,
     isAuthenticated,
     hydrateUser,
-    hydrateUserByPhone,
+    // 手机号登录已停用：函数体已注释
+    // hydrateUserByPhone,
     restoreAuth,
     storeUserId,
     clearSession,

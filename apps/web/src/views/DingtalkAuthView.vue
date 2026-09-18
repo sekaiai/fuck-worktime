@@ -18,7 +18,8 @@ const isMobile = useIsMobile();
 
 const qrcode = shallowRef('');
 const taskId = shallowRef('');
-const phone = shallowRef('');
+// 手机号登录已停用：输入框与 submitPhoneLogin 一并注释，恢复时还原
+// const phone = shallowRef('');
 const status = shallowRef<LoginStatus>('loading');
 const loginState = shallowRef<'qrcode' | 'auto_login'>('qrcode');
 const message = shallowRef('');
@@ -179,33 +180,34 @@ async function loadQrcode(): Promise<void> {
   }
 }
 
-async function submitPhoneLogin(): Promise<void> {
-  const normalizedPhone = phone.value.replace(/[^\d]/g, '');
-  if (!normalizedPhone) {
-    status.value = 'error';
-    message.value = '请输入手机号。';
-    return;
-  }
-
-  status.value = 'waiting';
-  message.value = '';
-
-  const result = await authStore.hydrateUserByPhone(normalizedPhone);
-  if (!result.ok) {
-    status.value = 'error';
-    if (result.status === 'expired' || result.status === 'refreshing') {
-      message.value = '登录信息已失效，请在网页端重新登录。';
-      return;
-    }
-
-    message.value = '未找到该手机号的登录数据，请先在网页上扫码登录。';
-    return;
-  }
-
-  status.value = 'success';
-  const redirect = resolveSafeRedirect(route.query.redirect);
-  await router.replace(redirect);
-}
+// 手机号登录已停用：登录页不再提供手机号入口，恢复时取消注释本函数与模板中的表单区块。
+// async function submitPhoneLogin(): Promise<void> {
+//   const normalizedPhone = phone.value.replace(/[^\d]/g, '');
+//   if (!normalizedPhone) {
+//     status.value = 'error';
+//     message.value = '请输入手机号。';
+//     return;
+//   }
+//
+//   status.value = 'waiting';
+//   message.value = '';
+//
+//   const result = await authStore.hydrateUserByPhone(normalizedPhone);
+//   if (!result.ok) {
+//     status.value = 'error';
+//     if (result.status === 'expired' || result.status === 'refreshing') {
+//       message.value = '登录信息已失效，请在网页端重新登录。';
+//       return;
+//     }
+//
+//     message.value = '未找到该手机号的登录数据，请先在网页上扫码登录。';
+//     return;
+//   }
+//
+//   status.value = 'success';
+//   const redirect = resolveSafeRedirect(route.query.redirect);
+//   await router.replace(redirect);
+// }
 
 onMounted(() => {
   void loadQrcode();
@@ -253,7 +255,8 @@ onUnmounted(() => {
         {{ status === 'loading' ? '处理中...' : '刷新二维码' }}
       </button>
 
-      <!-- 手机端兜底：手机号恢复登录 -->
+      <!-- 手机端兜底：手机号恢复登录。已停用：后端 user-by-phone 与前端逻辑均注释，恢复时取消下方块注释并还原 submitPhoneLogin -->
+      <!--
       <div v-if="isMobile" class="login-card__form">
         <div class="login-card__notice">
           <p class="login-card__notice-title">识别不了二维码？</p>
@@ -280,6 +283,7 @@ onUnmounted(() => {
           {{ isLoading ? '处理中...' : '手机号登录' }}
         </button>
       </div>
+      -->
     </section>
   </main>
 </template>

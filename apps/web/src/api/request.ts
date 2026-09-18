@@ -56,7 +56,8 @@ export function setAuthRequestGate(promise: Promise<unknown> | null): void {
 function shouldBypassAuthGate(path: string): boolean {
   return (
     path.startsWith('/dingtalk/user') ||
-    path.startsWith('/dingtalk/user-by-phone') ||
+    // 手机号登录已停用：接口注释后不再放行
+    // path.startsWith('/dingtalk/user-by-phone') ||
     path.startsWith('/dingtalk/qrcode') ||
     path.startsWith('/dingtalk/status')
   );

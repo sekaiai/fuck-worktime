@@ -56,9 +56,10 @@ export async function getUserByUserId(userId: string) {
   );
 }
 
-export async function getUserByPhone(phone: string) {
-  return apiRequest<UserByUserIdResult | null>(
-    `/dingtalk/user-by-phone?phone=${encodeURIComponent(phone)}`,
-    { signal: timeoutSignal(LOGIN_FLOW_TIMEOUT_MS) },
-  );
-}
+// 手机号登录已停用：登录页入口与 auth store 均已注释，恢复时一并还原。
+// export async function getUserByPhone(phone: string) {
+//   return apiRequest<UserByUserIdResult | null>(
+//     `/dingtalk/user-by-phone?phone=${encodeURIComponent(phone)}`,
+//     { signal: timeoutSignal(LOGIN_FLOW_TIMEOUT_MS) },
+//   );
+// }
