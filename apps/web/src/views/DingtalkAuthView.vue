@@ -255,6 +255,14 @@ onUnmounted(() => {
         {{ status === 'loading' ? '处理中...' : '刷新二维码' }}
       </button>
 
+      <div v-if="isMobile" class="login-card__form">
+        <div class="login-card__notice">
+          <p class="login-card__notice-title">推荐使用电脑端</p>
+          <p class="login-card__notice-text">
+            <strong>电脑端</strong>打开本程序扫码登录体验更佳，推荐体验下电脑端哦~
+          </p>
+        </div>
+      </div>
       <!-- 手机端兜底：手机号恢复登录。已停用：后端 user-by-phone 与前端逻辑均注释，恢复时取消下方块注释并还原 submitPhoneLogin -->
       <!--
       <div v-if="isMobile" class="login-card__form">
