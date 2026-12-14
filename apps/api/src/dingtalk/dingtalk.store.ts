@@ -7,6 +7,7 @@ import type { DingtalkLoginStatus } from './dto/user-info.dto';
 export interface DingtalkUserRecord {
   userId: string;
   token: string;
+  isSigned?: string;
   dingtalkCookies: Record<string, string>;
   nickname?: string;
   phone?: string;
@@ -145,6 +146,7 @@ export class DingtalkStore {
       data[config.userId] = {
         userId: config.userId,
         token: current?.token ?? '',
+        isSigned: current?.isSigned,
         dingtalkCookies: current?.dingtalkCookies ?? {},
         nickname: current?.nickname ?? '',
         phone: current?.phone ?? '',
@@ -243,6 +245,7 @@ export class DingtalkStore {
     return {
       userId: record?.userId ?? userId,
       token: record?.token ?? '',
+      isSigned: record?.isSigned,
       dingtalkCookies: record?.dingtalkCookies ?? {},
       nickname: record?.nickname ?? '',
       phone: record?.phone ?? '',

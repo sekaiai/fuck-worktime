@@ -21,13 +21,7 @@ export function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-// 使用可选链：Vite dev/build 下 import.meta.env 恒存在，语义与直接取值一致；
-// Node 测试环境（esbuild bundle 不注入 env）下安全回退到 PROD 分支。
-// ponytail: dev 下 API 主机必须跟随页面主机（location.hostname），
-// 电脑 IP 一变（DHCP/换网）硬编码就会全站请求超时，真机访问也永远对不上。
-const API_BASE = (import.meta.env.PROD || typeof window === 'undefined'
-  ? '/api'
-  : `http://${window.location.hostname}:10002/api`);
+const API_BASE = '/api';
 let authToken = '';
 let authGate: Promise<unknown> | null = null;
 

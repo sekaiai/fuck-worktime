@@ -13,12 +13,17 @@ const bundle = await build({
   stdin: {
     contents: `
       export {
+        getProjects,
         getReportFlowButtons,
         getReportFlowTask,
+        getTimingList,
+        getWeekBoard,
+        getWorkTypes,
         handleReportFlow,
         deleteEntry,
         generateContent,
         generateContentFromLastWeek,
+        revokeEntry,
         submitBatch,
       } from './web/src/api/timesheet-client.ts';
       export { useWeekFill } from './web/src/composables/useWeekFill.ts';
@@ -45,6 +50,62 @@ afterEach(() => {
   } else {
     globalThis.localStorage = originalLocalStorage;
   }
+});
+
+test('周看板通过项目后端查询并解析工时数据', async () => {
+  let request;
+  globalThis.fetch = async (input, init) => {
+    request = { input: String(input), headers: new Headers(init.headers) };
+    return Response.json({ code: 200, data: { days: [{ date: '2026-12-14', hours: '8' }] } });
+  };
+  client.setAuthToken('frontend-test-token');
+
+  const board = await client.getWeekBoard('2026-12-14');
+
+  assert.equal(request.input, '/api/timesheet/week-board?date=2026-12-14');
+  assert.equal(request.headers.get('x-gzdata-token'), 'frontend-test-token');
+  assert.equal(board.days[0].date, '2026-12-14');
+  assert.equal(board.totalHours, 8);
+});
+
+test('周看板保留上游业务错误与登录失效提示', async () => {
+  client.setAuthToken('frontend-test-token');
+  globalThis.fetch = async () => Response.json({ code: 403, msg: '无权查看周看板' });
+  await assert.rejects(client.getWeekBoard('2026-12-14'), { message: '无权查看周看板' });
+
+  globalThis.fetch = async () => Response.json({ statusCode: 401 }, { status: 401 });
+  await assert.rejects(client.getWeekBoard('2026-12-14'), { status: 401, code: 'TOKEN_EXPIRED' });
+});
+
+test('工时记录、项目、工时类型和撤回使用项目后端', async () => {
+  const responses = [
+    { code: 200, rows: [{ id: 'detail-1', reportDate: '2026-12-14', hours: 8 }] },
+    { code: 200, data: [{ id: 'project/1', title: '测试项目' }] },
+    [{ id: 'item-1', name: '测试工时类型' }],
+    { code: 200, msg: '撤回成功' },
+  ];
+  const requests = [];
+  globalThis.fetch = async (input, init) => {
+    requests.push([String(input), init.method ?? 'GET', new Headers(init.headers).get('x-gzdata-token')]);
+    return Response.json(responses.shift());
+  };
+  client.setAuthToken('frontend-test-token');
+
+  const records = await client.getTimingList('2026-12-14', '2026-12-20', 100);
+  const projects = await client.getProjects();
+  const workTypes = await client.getWorkTypes('project/1');
+  const result = await client.revokeEntry('detail/1');
+
+  assert.deepEqual(requests, [
+    ['/api/timesheet/timing-list?pageNum=1&pageSize=100&reportStartTime=2026-12-14&reportEndTime=2026-12-20', 'GET', 'frontend-test-token'],
+    ['/api/timesheet/projects', 'GET', 'frontend-test-token'],
+    ['/api/timesheet/work-types?projectId=project%2F1', 'GET', 'frontend-test-token'],
+    ['/api/timesheet/revoke?id=detail%2F1', 'POST', 'frontend-test-token'],
+  ]);
+  assert.equal(records[0].hours, 8);
+  assert.equal(projects[0].id, 'project/1');
+  assert.equal(workTypes[0].name, '测试工时类型');
+  assert.equal(result.msg, '撤回成功');
 });
 
 test('根据上周内容生成接口按目标星期透传请求并解析内容', async () => {
@@ -96,7 +157,7 @@ test('普通 AI 生成接口传递字数范围并限制最大值', async () => {
   });
 });
 
-test('submitBatch 直连上游并透传成功响应', async () => {
+test('submitBatch 通过项目后端透传成功响应', async () => {
   const body = {
     workingTimingList: [
       {
@@ -125,11 +186,11 @@ test('submitBatch 直连上游并透传成功响应', async () => {
 
   assert.equal(
     request.input,
-    'https://times.gzbdgc.com.cn:8099/prod-api/working/timing/reportBatch',
+    '/api/timesheet/report-batch',
   );
   assert.equal(request.init.method, 'POST');
   assert.deepEqual(JSON.parse(request.init.body), body);
-  assert.equal(new Headers(request.init.headers).get('Authorization'), 'Bearer frontend-test-token');
+  assert.equal(new Headers(request.init.headers).get('x-gzdata-token'), 'frontend-test-token');
   assert.deepEqual(result, {
     code: 200,
     msg: '任务已创建，等待执行',
@@ -154,7 +215,7 @@ test('submitBatch 不吞掉上游业务失败的 code、message 和 data', async
   });
 });
 
-test('deleteEntry 按上游接口使用 POST 删除并携带凭据', async () => {
+test('deleteEntry 通过项目后端使用 POST 删除', async () => {
   let request;
   globalThis.fetch = async (input, init) => {
     request = { input: String(input), init };
@@ -169,12 +230,11 @@ test('deleteEntry 按上游接口使用 POST 删除并携带凭据', async () =>
 
   assert.equal(
     request.input,
-    'https://times.gzbdgc.com.cn:8099/prod-api/working/timing/delete/detail%2F1',
+    '/api/timesheet/delete/detail%2F1',
   );
   assert.equal(request.init.method, 'POST');
-  assert.equal(request.init.body, null);
-  assert.equal(request.init.credentials, 'include');
-  assert.equal(new Headers(request.init.headers).get('Authorization'), 'Bearer frontend-test-token');
+  assert.equal(request.init.body, undefined);
+  assert.equal(new Headers(request.init.headers).get('x-gzdata-token'), 'frontend-test-token');
   assert.deepEqual(result, { code: 200, msg: '删除成功', data: null });
 });
 
@@ -215,16 +275,15 @@ test('审核失败重新提交按 flow、buttons、handle 顺序透传参数', a
   assert.deepEqual(
     requests.map((request) => [request.input, request.init.method]),
     [
-      ['https://times.gzbdgc.com.cn:8099/prod-api/working-timing/flow/detail%2F1', 'GET'],
-      ['https://times.gzbdgc.com.cn:8099/prod-api/working-timing/flow/buttons?taskId=task-1', 'GET'],
-      ['https://times.gzbdgc.com.cn:8099/prod-api/working-timing/flow/handle', 'POST'],
+      ['/api/timesheet/flow/detail%2F1', 'GET'],
+      ['/api/timesheet/flow/buttons?taskId=task-1', 'GET'],
+      ['/api/timesheet/flow/handle', 'POST'],
     ],
   );
   for (const request of requests) {
-    assert.equal(new Headers(request.init.headers).get('Authorization'), 'Bearer frontend-test-token');
+    assert.equal(new Headers(request.init.headers).get('x-gzdata-token'), 'frontend-test-token');
   }
-  assert.equal(requests[2].init.credentials, 'include');
-  assert.equal(new Headers(requests[2].init.headers).get('Content-Type'), 'application/json;charset=UTF-8');
+  assert.equal(new Headers(requests[2].init.headers).get('Content-Type'), 'application/json');
   assert.deepEqual(JSON.parse(requests[2].init.body), {
     taskId: 'task-1',
     submitInfo: {
@@ -444,7 +503,7 @@ test('新建行可单独调用 reportBatch 提交', async () => {
 
   const result = await weekFill.submitRow('row-new');
 
-  assert.equal(request.input, 'https://times.gzbdgc.com.cn:8099/prod-api/working/timing/reportBatch');
+  assert.equal(request.input, '/api/timesheet/report-batch');
   assert.equal(request.init.method, 'POST');
   assert.equal(result.items[0].mode, 'reportBatch');
   assert.equal(result.items[0].success, true);

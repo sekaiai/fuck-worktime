@@ -62,7 +62,7 @@ pnpm dev      # 后端，http://localhost:10002（API 前缀 /api）
 pnpm dev:web  # 前端，Vite Dev Server
 ```
 
-开发模式下前端直接请求 `http://localhost:10002/api`（后端 CORS 全开），无需配置代理。
+开发模式下浏览器请求同源 `/api`，Vite 将请求转发到本地后端。后端使用自定义端口时，启动两个服务时使用相同的 `PORT`。
 
 ### 5. 构建产物
 

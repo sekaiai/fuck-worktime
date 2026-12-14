@@ -76,6 +76,58 @@ export class TimesheetController {
     return this.timesheetService.getWeekBoard(date, this.requireToken(token));
   }
 
+  @Get('timing-list')
+  async getTimingList(
+    @Query() query: Record<string, string>,
+    @Headers('x-gzdata-token') token: string,
+  ): Promise<unknown> {
+    const { pageNum, pageSize, reportStartTime, reportEndTime } = query;
+    return this.timesheetService.getTimingList(
+      { pageNum, pageSize, reportStartTime, reportEndTime },
+      this.requireToken(token),
+    );
+  }
+
+  @Post('revoke')
+  async revokeReport(
+    @Query('id') id: string,
+    @Headers('x-gzdata-token') token: string,
+  ): Promise<unknown> {
+    return this.timesheetService.revokeReport(this.requireToken(token), id);
+  }
+
+  @Get('flow/buttons')
+  async getReportFlowButtons(
+    @Query('taskId') taskId: string,
+    @Headers('x-gzdata-token') token: string,
+  ): Promise<unknown> {
+    return this.timesheetService.getReportFlowButtons(this.requireToken(token), taskId);
+  }
+
+  @Get('flow/:id')
+  async getReportFlowTask(
+    @Param('id') id: string,
+    @Headers('x-gzdata-token') token: string,
+  ): Promise<unknown> {
+    return this.timesheetService.getReportFlowTask(this.requireToken(token), id);
+  }
+
+  @Post('flow/handle')
+  async handleReportFlow(
+    @Body() body: unknown,
+    @Headers('x-gzdata-token') token: string,
+  ): Promise<unknown> {
+    return this.timesheetService.handleReportFlow(this.requireToken(token), body);
+  }
+
+  @Post('delete/:id')
+  async deleteReport(
+    @Param('id') id: string,
+    @Headers('x-gzdata-token') token: string,
+  ): Promise<unknown> {
+    return this.timesheetService.deleteReport(this.requireToken(token), id);
+  }
+
   @Post('report-batch')
   async reportBatch(
     @Body() data: ReportBatchDto,
@@ -99,14 +151,6 @@ export class TimesheetController {
     @Body() dto: UpdateReportDto,
   ): Promise<unknown> {
     return this.timesheetService.updateReport(this.requireToken(token), id, dto);
-  }
-
-  @Delete('report/:id')
-  async deleteReport(
-    @Headers('x-gzdata-token') token: string,
-    @Param('id') id: string,
-  ): Promise<unknown> {
-    return this.timesheetService.deleteReport(this.requireToken(token), id);
   }
 
   @Post('auto-fill')

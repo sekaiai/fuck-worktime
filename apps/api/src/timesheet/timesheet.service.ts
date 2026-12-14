@@ -1,7 +1,7 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { BadRequestException, HttpException, Injectable, Logger } from '@nestjs/common';
 import axios, { AxiosInstance } from 'axios';
 import { Agent } from 'https';
+import { DingtalkStore } from '../dingtalk/dingtalk.store';
 import { SubmitTimesheetDto } from './dto/submit-timesheet.dto';
 import { ReportBatchDto } from './dto/report-batch.dto';
 import type { ReportBatchResponse } from './dto/report-batch.dto';
@@ -21,9 +21,8 @@ export class TimesheetService {
     httpsAgent: new Agent({ rejectUnauthorized: false }),
     insecureHTTPParser: true,
   });
-
   constructor(
-    private readonly configService: ConfigService,
+    private readonly dingtalkStore: DingtalkStore,
     private readonly aiService: AiService,
   ) {}
 
@@ -38,6 +37,40 @@ export class TimesheetService {
   private normalizeToken(token: string): string {
     const trimmed = token.trim().replace(/[\r\n]/g, '');
     return trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() : trimmed;
+  }
+
+  private async requestTimes<T>(
+    request: () => Promise<{ data: T }>,
+    fallbackMessage: string,
+  ): Promise<T> {
+    try {
+      return (await request()).data;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`${fallbackMessage}：${message}`);
+      if (!axios.isAxiosError(error)) {
+        throw error;
+      }
+      if (error.response) {
+        const payload: unknown = error.response.data;
+        const upstreamMessage = this.isRecord(payload)
+          ? this.getResponseMessage(payload.msg, payload.message, payload.currentMessage)
+          : this.getResponseMessage(payload);
+        throw new HttpException(upstreamMessage || fallbackMessage, error.response.status);
+      }
+      if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+        throw new HttpException(`${fallbackMessage}：请求超时，请稍后重试。`, 504);
+      }
+      throw new HttpException(`${fallbackMessage}：无法连接工时服务。`, 502);
+    }
+  }
+
+  private async getFlowWriteHeaders(token: string) {
+    const normalized = this.normalizeToken(token);
+    const users = await this.dingtalkStore.getUsersByStatus('logged_in');
+    const isSigned = users.find((user) => user.token === normalized)?.isSigned;
+    const headers = this.getAuthHeaders(token);
+    return isSigned ? { ...headers, Cookie: `isSigned=${encodeURIComponent(isSigned)}` } : headers;
   }
 
   async submitTimesheet(data: SubmitTimesheetDto, token: string): Promise<unknown> {
@@ -81,41 +114,103 @@ export class TimesheetService {
   async getProjects(token: string): Promise<ProjectDto[]> {
     const url = `${this.timesApiBaseUrl}/working/project/own-list`;
     const headers = this.getAuthHeaders(token);
-
-    try {
-      const response = await this.client.get<ProjectDto[]>(url, { headers });
-      return response.data;
-    } catch (error) {
-      this.logger.error('获取项目列表失败');
-      throw error;
-    }
+    return this.requestTimes(
+      () => this.client.get<ProjectDto[]>(url, { headers }),
+      '获取项目列表失败',
+    );
   }
 
   async getWorkTypes(projectId: string, token: string): Promise<WorkTypeDto[]> {
-    const url = `${this.timesApiBaseUrl}/admin/working-config/tree?projectId=${projectId}`;
+    const url = `${this.timesApiBaseUrl}/admin/working-config/tree`;
     const headers = this.getAuthHeaders(token);
-
-    try {
-      const response = await this.client.get<WorkTypeDto[]>(url, { headers });
-      return response.data;
-    } catch (error) {
-      this.logger.error('获取工时类型失败', error);
-      throw error;
-    }
+    return this.requestTimes(
+      () => this.client.get<WorkTypeDto[]>(url, { headers, params: { projectId } }),
+      '获取工时类型失败',
+    );
   }
 
   async getWeekBoard(date: string, token: string): Promise<unknown> {
-    const url = `${this.timesApiBaseUrl}/working/timing/week-board?date=${date}`;
-    const headers = this.getAuthHeaders(token);
+    return this.requestTimes(
+      () => this.client.get(
+        `${this.timesApiBaseUrl}/working/timing/week-board`,
+        { headers: this.getAuthHeaders(token), params: { date } },
+      ),
+      '获取周工时看板失败',
+    );
+  }
 
-    try {
-      const response = await this.client.get(url, { headers });
-      return response.data;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.error(`获取周工时看板失败：${message}`);
-      throw error;
-    }
+  async getTimingList(
+    query: Record<string, string | undefined>,
+    token: string,
+  ): Promise<unknown> {
+    return this.requestTimes(
+      () => this.client.get(
+        `${this.timesApiBaseUrl}/working/timing/list`,
+        { headers: this.getAuthHeaders(token), params: query },
+      ),
+      '获取工时记录失败',
+    );
+  }
+
+  async revokeReport(token: string, id: string): Promise<unknown> {
+    return this.requestTimes(
+      () => this.client.post(
+        `${this.timesApiBaseUrl}/working/timing/revoke`,
+        null,
+        { headers: this.getAuthHeaders(token), params: { id } },
+      ),
+      '撤回工时失败',
+    );
+  }
+
+  async getReportFlowTask(token: string, id: string): Promise<unknown> {
+    return this.requestTimes(
+      () => this.client.get(
+        `${this.timesApiBaseUrl}/working-timing/flow/${encodeURIComponent(id)}`,
+        { headers: this.getAuthHeaders(token) },
+      ),
+      '获取提交流程失败',
+    );
+  }
+
+  async getReportFlowButtons(token: string, taskId: string): Promise<unknown> {
+    return this.requestTimes(
+      () => this.client.get(
+        `${this.timesApiBaseUrl}/working-timing/flow/buttons`,
+        { headers: this.getAuthHeaders(token), params: { taskId } },
+      ),
+      '获取提交按钮失败',
+    );
+  }
+
+  async handleReportFlow(
+    token: string,
+    body: unknown,
+  ): Promise<unknown> {
+    const headers = await this.getFlowWriteHeaders(token);
+    return this.requestTimes(
+      () => this.client.post(
+        `${this.timesApiBaseUrl}/working-timing/flow/handle`,
+        body,
+        { headers },
+      ),
+      '重新提交工时失败',
+    );
+  }
+
+  async deleteReport(
+    token: string,
+    id: string,
+  ): Promise<unknown> {
+    const headers = await this.getFlowWriteHeaders(token);
+    return this.requestTimes(
+      () => this.client.post(
+        `${this.timesApiBaseUrl}/working/timing/delete/${encodeURIComponent(id)}`,
+        null,
+        { headers },
+      ),
+      '删除工时失败',
+    );
   }
 
   async reportBatch(data: ReportBatchDto, token: string): Promise<ReportBatchResponse> {
@@ -224,9 +319,4 @@ export class TimesheetService {
     return response.data;
   }
 
-  async deleteReport(token: string, id: string): Promise<unknown> {
-    const url = `${this.timesApiBaseUrl}/working/timing/report/${encodeURIComponent(id)}`;
-    const response = await this.client.delete(url, { headers: this.getAuthHeaders(token) });
-    return response.data;
-  }
 }

@@ -10,7 +10,7 @@ import { TimesClient } from '../user/times.client';
 interface DingAuthResponse {
   msg: string;
   code: number;
-  isSigned: string;
+  isSigned?: string | number;
   userId: string;
   token: string;
 }
@@ -342,6 +342,7 @@ export class DingtalkService {
           await this.dingtalkStore.upsertUser({
             userId: body.userId,
             token: body.token,
+            isSigned: body.isSigned == null ? undefined : String(body.isSigned),
             dingtalkCookies: cookieMap,
             nickname: userProfile.nickname,
             phone: userProfile.phone,

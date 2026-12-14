@@ -23,22 +23,15 @@ import {
   ApiError,
   apiRequest,
   createTimeoutSignal,
-  getAuthToken,
   unwrapApiData,
 } from './request';
 
-const GZDATA_BASE = 'https://times.gzbdgc.com.cn:8099/prod-api';
 const AI_GENERATION_TIMEOUT_MS = 90_000;
 
 type UnknownRecord = Record<string, unknown>;
 
 function isRecord(value: unknown): value is UnknownRecord {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function normalizeToken(token: string): string {
-  const trimmed = token.trim().replace(/[\r\n]/g, '');
-  return trimmed.startsWith('Bearer ') ? trimmed : `Bearer ${trimmed}`;
 }
 
 function toStringValue(value: unknown, fallback = ''): string {
@@ -95,89 +88,21 @@ function normalizeReportResponse(
   };
 }
 
-async function parseJson<T>(response: Response): Promise<T | null> {
-  const text = await response.text();
-  if (!text) {
-    return null;
-  }
-
-  return JSON.parse(text) as T;
-}
-
-interface GzdataRequestOptions {
-  allowBusinessFailure?: boolean;
-}
-
-async function gzdataRawRequest(
+async function timesRawRequest(
   path: string,
   init?: RequestInit,
-  options: GzdataRequestOptions = {},
+  allowBusinessFailure = false,
 ): Promise<unknown> {
-  const token = getAuthToken();
-  if (!token) {
-    throw new ApiError('登录已失效，请重新登录', 401, 'TOKEN_EXPIRED');
+  const payload = await apiRequest<unknown>(path, init);
+  if (!allowBusinessFailure && isRecord(payload) &&
+      typeof payload.code === 'number' && !isReportSuccessCode(payload.code)) {
+    throw new ApiError(extractMessage(payload, '请求失败'), payload.code);
   }
-
-  const headers = new Headers(init?.headers);
-  headers.set('Accept', 'application/json, text/plain, */*');
-  headers.set('Authorization', normalizeToken(token));
-
-  if (init?.body && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
-
-  // 若调用方未传 signal，则附加默认超时（与 request.ts 一致）
-  const { signal, cleanup } = createTimeoutSignal(init);
-
-  let response: Response;
-  try {
-    response = await fetch(`${GZDATA_BASE}${path}`, {
-      ...init,
-      mode: 'cors',
-      headers,
-      signal,
-    });
-  } catch (error) {
-    cleanup();
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      throw new ApiError('请求超时，请稍后重试。', undefined, 'TIMEOUT');
-    }
-    throw new ApiError('网络请求失败，请检查网络后重试。');
-  }
-  cleanup();
-
-  const payload = await parseJson<unknown>(response);
-
-  if (response.status === 401) {
-    throw new ApiError('登录已失效，请重新登录', 401, 'TOKEN_EXPIRED');
-  }
-
-  if (!response.ok) {
-    throw new ApiError(
-      extractMessage(payload, `请求失败（${response.status}）`),
-      response.status,
-    );
-  }
-
-  if (isRecord(payload) && typeof payload.code === 'number') {
-    if (payload.code === 401) {
-      throw new ApiError(extractMessage(payload, '登录已失效，请重新登录'), 401, 'TOKEN_EXPIRED');
-    }
-
-    if (
-      payload.code !== 200 &&
-      payload.code !== 0 &&
-      !options.allowBusinessFailure
-    ) {
-      throw new ApiError(extractMessage(payload, '请求失败'), response.status);
-    }
-  }
-
   return payload;
 }
 
-async function gzdataRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const payload = await gzdataRawRequest(path, init);
+async function timesRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const payload = await timesRawRequest(path, init);
   return unwrapApiData<T>(payload);
 }
 
@@ -363,7 +288,7 @@ export function getTimingStatusLabel(status: number): string {
 
 /**
  * 月历视图数据源：拉取 [startTime, endTime] 区间的填报记录。
- * 与 week-board 同域，复用 gzdataRequest 的鉴权、超时与错误语义。
+ * 与 week-board 同域，复用 timesRequest 的鉴权、超时与错误语义。
  */
 export async function getTimingList(
   startTime: string,
@@ -376,7 +301,7 @@ export async function getTimingList(
     reportStartTime: startTime,
     reportEndTime: endTime,
   });
-  const payload = await gzdataRequest<unknown>(`/working/timing/list?${query.toString()}`);
+  const payload = await timesRequest<unknown>(`/timesheet/timing-list?${query.toString()}`);
 
   return unwrapListSource(payload)
     .map(normalizeTimingRecord)
@@ -402,20 +327,20 @@ function unwrapListSource(value: unknown): unknown[] {
 }
 
 export async function getWeekBoard(date: string): Promise<WeekBoardResponse> {
-  const payload = await gzdataRequest<unknown>(`/working/timing/week-board?date=${encodeURIComponent(date)}`);
+  const payload = await timesRequest<unknown>(`/timesheet/week-board?date=${encodeURIComponent(date)}`);
   return normalizeWeekBoard(payload);
 }
 
 export async function getProjects(): Promise<Project[]> {
-  const payload = await gzdataRequest<unknown>('/working/project/own-list');
+  const payload = await timesRequest<unknown>('/timesheet/projects');
   return unwrapListSource(payload)
     .map(normalizeProject)
     .filter((project) => project.id && project.title);
 }
 
 export async function getWorkTypes(projectId: string): Promise<WorkTypeNode[]> {
-  const payload = await gzdataRequest<unknown>(
-    `/admin/working-config/tree?projectId=${encodeURIComponent(projectId)}`,
+  const payload = await timesRequest<unknown>(
+    `/timesheet/work-types?projectId=${encodeURIComponent(projectId)}`,
   );
 
   return unwrapListSource(payload)
@@ -468,13 +393,12 @@ export async function generateContentFromLastWeek(
 }
 
 export async function submitBatch(body: ReportBatchRequest): Promise<ReportActionResponse> {
-  const payload = await gzdataRawRequest(
-    '/working/timing/reportBatch',
+  const payload = await apiRequest<unknown>(
+    '/timesheet/report-batch',
     {
       method: 'POST',
       body: JSON.stringify(body),
     },
-    { allowBusinessFailure: true },
   );
   return normalizeReportResponse(payload, '提交成功', '提交失败');
 }
@@ -484,8 +408,8 @@ export function isReportSuccessCode(code: number): boolean {
 }
 
 export async function revokeEntry(id: string): Promise<ReportActionResponse> {
-  const payload = await gzdataRawRequest(
-    `/working/timing/revoke?id=${encodeURIComponent(id)}`,
+  const payload = await timesRawRequest(
+    `/timesheet/revoke?id=${encodeURIComponent(id)}`,
     { method: 'POST' },
   );
   return normalizeReportResponse(payload, '撤回成功', '撤回失败');
@@ -505,10 +429,10 @@ function findReportFlowButtonKey(data: unknown): string | null {
 }
 
 export async function getReportFlowTask(id: string): Promise<ReportFlowStartResponse> {
-  const payload = await gzdataRawRequest(
-    `/working-timing/flow/${encodeURIComponent(id)}`,
+  const payload = await timesRawRequest(
+    `/timesheet/flow/${encodeURIComponent(id)}`,
     { method: 'GET' },
-    { allowBusinessFailure: true },
+    true,
   );
   const response = normalizeReportResponse(payload, '操作成功', '获取提交流程失败');
   const taskId = typeof response.data === 'string' && response.data.trim()
@@ -519,10 +443,10 @@ export async function getReportFlowTask(id: string): Promise<ReportFlowStartResp
 }
 
 export async function getReportFlowButtons(taskId: string): Promise<ReportFlowButtonsResponse> {
-  const payload = await gzdataRawRequest(
-    `/working-timing/flow/buttons?taskId=${encodeURIComponent(taskId)}`,
+  const payload = await timesRawRequest(
+    `/timesheet/flow/buttons?taskId=${encodeURIComponent(taskId)}`,
     { method: 'GET' },
-    { allowBusinessFailure: true },
+    true,
   );
   const response = normalizeReportResponse(payload, '操作成功', '获取提交按钮失败');
 
@@ -537,14 +461,10 @@ export async function handleReportFlow(
   buttonKey: string,
   entry: TimesheetEntry,
 ): Promise<ReportActionResponse> {
-  const payload = await gzdataRawRequest(
-    '/working-timing/flow/handle',
+  const payload = await timesRawRequest(
+    '/timesheet/flow/handle',
     {
       method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json;charset=UTF-8',
-      },
       body: JSON.stringify({
         taskId,
         submitInfo: {
@@ -565,21 +485,19 @@ export async function handleReportFlow(
         },
       }),
     },
-    { allowBusinessFailure: true },
+    true,
   );
 
   return normalizeReportResponse(payload, '提交成功', '重新提交失败');
 }
 
 export async function deleteEntry(id: string): Promise<ReportActionResponse> {
-  const payload = await gzdataRawRequest(
-    `/working/timing/delete/${encodeURIComponent(id)}`,
+  const payload = await timesRawRequest(
+    `/timesheet/delete/${encodeURIComponent(id)}`,
     {
       method: 'POST',
-      credentials: 'include',
-      body: null,
     },
-    { allowBusinessFailure: true },
+    true,
   );
 
   return normalizeReportResponse(payload, '删除成功', '删除失败');
