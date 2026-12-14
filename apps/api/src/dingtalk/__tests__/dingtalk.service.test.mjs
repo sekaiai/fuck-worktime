@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 
@@ -46,6 +47,57 @@ const bundle = await build({
 const serviceModule = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`,
 );
+
+test('授权成功后直接复用刚保存的资料，慢心跳不阻塞登录', async () => {
+  let savedRecord;
+  let profileRequests = 0;
+  const service = new serviceModule.DingtalkService(
+    {
+      getUser: async () => savedRecord,
+      upsertUser: async (record) => { savedRecord = record; },
+    },
+    {
+      ping: () => new Promise(() => {}),
+      getUserInfo: async () => {
+        profileRequests += 1;
+        return { code: 200, user: { nickName: '已授权用户' } };
+      },
+    },
+  );
+  const page = new EventEmitter();
+  const context = { cookies: async () => [] };
+  service.TIMEOUT_MS = 30;
+  const authorization = service.createDingAuthPromise(page, context);
+  page.emit('response', {
+    url: () => 'https://example.test/prod-api/ding-auth',
+    status: () => 200,
+    json: async () => ({ code: 200, userId: 'user-new', token: 'fresh-token' }),
+  });
+
+  const result = await authorization;
+  assert.deepEqual(result, { userId: 'user-new', token: 'fresh-token' });
+  assert.equal((await service.getUserByUserId('user-new')).nickname, '已授权用户');
+  assert.equal(profileRequests, 1);
+});
+
+test('授权失败后轮询立即得到失败状态', async () => {
+  const service = new serviceModule.DingtalkService({}, {});
+  service.TIMEOUT_MS = 30;
+  service.cleanup = async () => {};
+  service.sessions.set('task-failed', { status: 'waiting', userId: null, token: null });
+  const page = new EventEmitter();
+  const authorization = service.createDingAuthPromise(page, {});
+  const monitoring = service.monitorLogin('task-failed', authorization);
+  page.emit('response', {
+    url: () => 'https://example.test/prod-api/ding-auth',
+    status: () => 403,
+  });
+
+  assert.equal(await Promise.race([
+    monitoring.then(() => service.getStatus('task-failed').status),
+    new Promise((resolve) => setImmediate(() => resolve('waiting'))),
+  ]), 'error');
+});
 
 test('/api/dingtalk/user 每次请求都从 gzbdgc 获取最新用户信息', async () => {
   const remoteRequests = [];

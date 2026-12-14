@@ -152,6 +152,9 @@ export const useAuthStore = defineStore('auth', () => {
     if (restorePromise) {
       return restorePromise;
     }
+    if (isAuthenticated.value) {
+      return true;
+    }
 
     isRestoring.value = true;
     restorePromise = (async () => {

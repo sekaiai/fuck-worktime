@@ -15,6 +15,8 @@ interface DingAuthResponse {
   token: string;
 }
 
+type DingAuthResult = { userId: string; token: string } | 'error' | null;
+
 interface LoginSession {
   taskId: string;
   browser: Browser;
@@ -282,7 +284,7 @@ export class DingtalkService {
    * 创建 ding-auth 响应监听 Promise
    * @param page - Playwright 页面对象
    * @param context - Playwright 浏览器上下文
-   * @returns Promise，resolve 时返回 { userId, token } 或 null
+   * @returns 授权结果，失败返回 'error'，超时返回 null
    *
    * ⚠️ 必须在任何导航之前调用此方法，否则会错过响应
    *
@@ -294,8 +296,8 @@ export class DingtalkService {
   private createDingAuthPromise(
     page: Page,
     context: BrowserContext,
-  ): Promise<{ userId: string; token: string } | null> {
-    return new Promise<{ userId: string; token: string } | null>((resolve) => {
+  ): Promise<DingAuthResult> {
+    return new Promise<DingAuthResult>((resolve) => {
       const timeout = setTimeout(() => {
         this.logger.warn('[ding-auth] 等待超时，未捕获到响应');
         cleanup();
@@ -313,6 +315,8 @@ export class DingtalkService {
         try {
           if (response.status() !== 200) {
             this.logger.warn(`[ding-auth] 状态码非 200：${response.status()}`);
+            cleanup();
+            resolve('error');
             return;
           }
 
@@ -322,6 +326,8 @@ export class DingtalkService {
           if (body.code !== 200 || !body.userId || !body.token) {
             // 仅记录 code 与 userId，避免将 token 写入日志
             this.logger.warn(`[ding-auth] 响应数据异常：code=${body.code}, userId=${body.userId ?? '(empty)'}`);
+            cleanup();
+            resolve('error');
             return;
           }
 
@@ -334,12 +340,9 @@ export class DingtalkService {
           }
           this.logger.log(`[ding-auth] 获取到 ${Object.keys(cookieMap).length} 个钉钉 Cookie`);
 
-          // 保存到本地 JSON（以 userId 为键）
-          const authHeader = `Bearer ${body.token}`;
-          await this.timesClient.ping(authHeader);
           const userProfile = await this.fetchUserProfile(body.token);
 
-          await this.dingtalkStore.upsertUser({
+          const userRecord: DingtalkUserRecord = {
             userId: body.userId,
             token: body.token,
             isSigned: body.isSigned == null ? undefined : String(body.isSigned),
@@ -349,8 +352,9 @@ export class DingtalkService {
             department: userProfile.department,
             updatedAt: new Date().toISOString(),
             status: 'logged_in',
-          });
-          this.userInfoCache.delete(body.userId);
+          };
+          await this.dingtalkStore.upsertUser(userRecord);
+          this.writeUserInfoCache(this.toUserInfo(userRecord));
 
           this.logger.log(`[ding-auth] 用户 ${body.userId} 数据已保存`);
 
@@ -360,7 +364,7 @@ export class DingtalkService {
           // catch 必须终结 Promise，否则会一直挂起到 setTimeout 超时
           this.logger.error(`[ding-auth] 处理响应失败：${error instanceof Error ? error.message : error}`);
           cleanup();
-          resolve(null);
+          resolve('error');
         }
       };
 
@@ -385,7 +389,7 @@ export class DingtalkService {
    * 2. 等待 dingAuthPromise 获取 userId 和 token
    * 3. 检测到登录成功后保存数据并清理资源
    */
-  private async monitorLogin(taskId: string, dingAuthPromise: Promise<{ userId: string; token: string } | null>): Promise<void> {
+  private async monitorLogin(taskId: string, dingAuthPromise: Promise<DingAuthResult>): Promise<void> {
     const session = this.sessions.get(taskId);
     if (!session) return;
 
@@ -404,13 +408,16 @@ export class DingtalkService {
       // 等待 ding-auth 响应
       const authResult = await dingAuthPromise;
 
-      if (authResult) {
+      if (authResult === 'error') {
+        session.status = 'error';
+      } else if (authResult) {
         session.status = 'success';
         session.userId = authResult.userId;
         session.token = authResult.token;
         this.logger.log(`[monitorLogin] 扫码登录成功：userId=${authResult.userId}`);
       } else {
         this.logger.warn(`[monitorLogin] ding-auth 未返回有效数据`);
+        session.status = 'timeout';
       }
 
       clearTimeout(timeout);
@@ -702,7 +709,7 @@ export class DingtalkService {
       if (refreshDingAuthTimeout) {
         clearTimeout(refreshDingAuthTimeout);
       }
-      return authResult?.token ?? null;
+      return authResult === 'error' ? null : authResult?.token ?? null;
     } catch (error) {
       this.logger.warn(
         `刷新用户令牌失败：userId=${userId}，错误=${error instanceof Error ? error.message : error}`,
