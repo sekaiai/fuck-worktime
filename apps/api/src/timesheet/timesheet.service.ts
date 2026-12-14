@@ -121,7 +121,7 @@ export class TimesheetService {
   }
 
   async getWorkTypes(projectId: string, token: string): Promise<WorkTypeDto[]> {
-    const url = `${this.timesApiBaseUrl}/admin/working-config/tree`;
+    const url = `${this.timesApiBaseUrl}/admin/working-config/v2/tree`;
     const headers = this.getAuthHeaders(token);
     return this.requestTimes(
       () => this.client.get<WorkTypeDto[]>(url, { headers, params: { projectId } }),
@@ -143,10 +143,20 @@ export class TimesheetService {
     query: Record<string, string | undefined>,
     token: string,
   ): Promise<unknown> {
+    const { reportStartTime, reportEndTime } = query;
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
+    const params = { ...query };
+    if (typeof reportStartTime === 'string' && dateOnly.test(reportStartTime)) {
+      params.reportStartTime = `${reportStartTime} 00:00:00`;
+    }
+    if (typeof reportEndTime === 'string' && dateOnly.test(reportEndTime)) {
+      params.reportEndTime = `${reportEndTime} 23:59:59`;
+    }
+
     return this.requestTimes(
       () => this.client.get(
         `${this.timesApiBaseUrl}/working/timing/list`,
-        { headers: this.getAuthHeaders(token), params: query },
+        { headers: this.getAuthHeaders(token), params },
       ),
       '获取工时记录失败',
     );

@@ -74,6 +74,55 @@ function upstreamError(status, data) {
   });
 }
 
+test('工时类型通过 v2 接口按项目查询', async () => {
+  const service = createService();
+  const requests = [];
+  const payload = { code: 200, data: [{ id: 'group-1', name: '工时类型', children: [] }] };
+  service.client.get = async (url, { params }) => {
+    requests.push([new URL(url).pathname, params]);
+    return { data: payload };
+  };
+
+  assert.deepEqual(await service.getWorkTypes('1977377077544046594', 'test-token'), payload);
+  assert.deepEqual(requests, [
+    ['/prod-api/admin/working-config/v2/tree', { projectId: '1977377077544046594' }],
+  ]);
+});
+
+test('工时分页保留页码和每页条数，并将跨月日期扩展为整天', async () => {
+  const service = createService();
+  const page = { code: 200, rows: [{ id: 'entry-1' }], total: 5 };
+  service.client.get = async (url, { params }) => {
+    assert.match(url, /\/working\/timing\/list$/);
+    assert.deepEqual(params, {
+      pageNum: '2',
+      pageSize: '1',
+      reportStartTime: '2026-11-30 00:00:00',
+      reportEndTime: '2027-01-10 23:59:59',
+    });
+    return { data: page };
+  };
+
+  assert.deepEqual(await service.getTimingList({
+    pageNum: '2',
+    pageSize: '1',
+    reportStartTime: '2026-11-30',
+    reportEndTime: '2027-01-10',
+  }, 'test-token'), page);
+});
+
+test('工时分页透传完整时间并保留缺省筛选条件', async () => {
+  const service = createService();
+  service.client.get = async (_url, { params }) => ({ data: params });
+
+  for (const query of [
+    { reportStartTime: '2026-12-14 08:30:00', reportEndTime: '2026-12-14 17:15:00' },
+    { pageNum: '1', pageSize: '10' },
+  ]) {
+    assert.deepEqual(await service.getTimingList(query, 'test-token'), query);
+  }
+});
+
 test('上游 HTTP 错误按原状态码和消息返回', async () => {
   const service = createService();
   service.client.get = async () => {
