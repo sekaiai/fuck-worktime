@@ -3,6 +3,8 @@ import axios from 'axios';
 import { Agent } from 'https';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 
+import { getTimesProxyUrl } from '../common/times-proxy';
+
 export interface VpnProbeResult {
   ok: boolean;
   checkedAt: string;
@@ -12,6 +14,7 @@ export interface VpnProbeResult {
 }
 
 const DEFAULT_PROBE_INTERVAL_SECONDS = 60;
+const DEFAULT_FAIL_CACHE_TTL_MS = 10_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 8000;
 
 @Injectable()
@@ -31,12 +34,13 @@ export class VpnProbeService {
     return Number.isFinite(value) && value >= 2000 ? value : DEFAULT_PROBE_TIMEOUT_MS;
   }
 
-  /** 默认按 60s 节奏探测；只有首次、到期或 force=true 才真正请求上游，避免被前端轮询放大。 */
+  /** 默认按 60s 节奏探测；失败结果仅缓存 10s 以便隧道恢复后快速翻绿，force=true 立即重测。 */
   async check(force = false): Promise<VpnProbeResult> {
+    const cacheMs = this.lastResult?.ok ? this.intervalMs : Math.min(this.intervalMs, DEFAULT_FAIL_CACHE_TTL_MS);
     if (
       !force &&
       this.lastResult &&
-      Date.now() - Date.parse(this.lastResult.checkedAt) < this.intervalMs
+      Date.now() - Date.parse(this.lastResult.checkedAt) < cacheMs
     ) {
       return this.lastResult;
     }
@@ -62,7 +66,7 @@ export class VpnProbeService {
 
   private async doCheck(): Promise<VpnProbeResult> {
     const url = (process.env.VPN_PROBE_URL ?? '').trim() || 'https://times.gzbdgc.com.cn:8099/';
-    const proxy = (process.env.VPN_PROBE_PROXY ?? process.env.TIMES_PROXY_URL ?? '').trim();
+    const proxy = (process.env.VPN_PROBE_PROXY ?? '').trim() || (getTimesProxyUrl() ?? '');
     const startedAt = Date.now();
     const checkedAt = new Date().toISOString();
 

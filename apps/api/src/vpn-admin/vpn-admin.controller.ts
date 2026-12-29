@@ -55,6 +55,13 @@ export class VpnAdminController {
     return this.vpnAdminService.submitSms(dto.code);
   }
 
+  @Post('sms/resend')
+  @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  resendSms(): Promise<{ ok: boolean; message: string | null }> {
+    return this.vpnAdminService.resendSms();
+  }
+
   @Post('test-mail')
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')

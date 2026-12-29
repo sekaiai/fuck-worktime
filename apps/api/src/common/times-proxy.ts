@@ -14,13 +14,32 @@ export interface BrowserProxyOption {
  */
 export const BROWSER_PROXY_BYPASS = '.dingtalk.com,login.dingtalk.com,.alicdn.com,.mmstat.com';
 
+export type VpnDriver = 'protocol' | 'cdp';
+
+/**
+ * VPN 驱动模式：protocol（默认，后端内嵌 zju-connect 纯协议隧道）或 cdp（旧 kenvix 图形容器回退方案）。
+ */
+export function getVpnDriver(): VpnDriver {
+  return (process.env.VPN_DRIVER ?? 'protocol').trim().toLowerCase() === 'cdp' ? 'cdp' : 'protocol';
+}
+
 /**
  * 工时系统（times.gzbdgc.com.cn）的 HTTP 代理地址。
- * 通过环境变量 TIMES_PROXY_URL 配置（如 http://fuck-atrust:8888），未配置时返回 undefined 保持直连。
+ * 显式设置 TIMES_PROXY_URL 时优先使用；未设置时纯协议模式默认走本机 zju-connect HTTP 代理 127.0.0.1:10881，
+ * CDP 模式返回 undefined 保持直连（旧 compose 会显式注入 http://fuck-atrust:8888）。
  */
 export function getTimesProxyUrl(): string | undefined {
   const value = process.env.TIMES_PROXY_URL?.trim();
-  return value ? value : undefined;
+  if (value) {
+    return value;
+  }
+  if (getVpnDriver() === 'protocol') {
+    const bind = (process.env.VPN_PROTOCOL_HTTP_BIND ?? '').trim() || '127.0.0.1:10881';
+    const host = bind.split(':')[0] === '0.0.0.0' ? '127.0.0.1' : bind.split(':')[0];
+    const port = bind.split(':')[1] || '10881';
+    return `http://${host}:${port}`;
+  }
+  return undefined;
 }
 
 /**

@@ -14,6 +14,7 @@ interface LimitRule {
 
 const RULES: Record<string, LimitRule> = {
   '/sms': { windowMs: 60_000, max: 5, label: '验证码提交' },
+  '/sms/resend': { windowMs: 60_000, max: 3, label: '验证码重发' },
   '/qr/refresh': { windowMs: 60_000, max: 6, label: '二维码刷新' },
   '/test-mail': { windowMs: 300_000, max: 3, label: '测试邮件' },
 };

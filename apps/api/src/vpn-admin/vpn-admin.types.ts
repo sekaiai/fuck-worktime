@@ -36,11 +36,15 @@ export interface VpnAdminStatus {
   probeLatencyMs: number | null;
   consecutiveFailures: number;
   vpnAdminEnabled: boolean;
+  /** VPN 驱动：protocol 纯协议 zju-connect，cdp 旧图形容器 */
+  driver: 'protocol' | 'cdp';
 }
 
 export interface VpnAdminSnapshot extends VpnAdminStatus {
   mailConfigured: boolean;
   mailTo: string | null;
+  /** 脱敏手机号提示（仅纯协议短信阶段提供） */
+  smsPhoneHint?: string | null;
   qrImage: string | null;
   qrVersion: string | null;
   qrExpiresAt: string | null;

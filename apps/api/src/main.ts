@@ -15,6 +15,9 @@ async function bootstrap() {
     timesProxyUrl ? `工时上游代理：${maskProxyUrl(timesProxyUrl)}` : '工时上游代理：未配置，直连',
   );
 
+  // 收到 SIGTERM（如 docker stop）时执行 onModuleDestroy，确保内嵌 zju-connect 子进程随之退出
+  app.enableShutdownHooks();
+
   // 全部开放：反射任意来源，允许携带凭据
   app.enableCors({ origin: true, credentials: true });
 
