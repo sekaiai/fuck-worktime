@@ -1,7 +1,10 @@
 # VPN 登录管理台实施方案
 
-> 状态：P0–P4 已实施（2026-12-29，实现差异见第 13 节）
-> 关联模块：`apps/api`、`apps/web`、`docker/`
+> **当前默认架构已切换（2026-12-29 晚）**：默认运行 **方案 B 纯协议模式**（`VPN_DRIVER=protocol`，后端内嵌 `zju-connect` + 纯 HTTP 认证链），不再依赖 kenvix 图形栈、Chromium、VNC 与 CDP。
+> **当前架构与协议实现见 [第 14 节](#14-方案-b纯协议-atrustzju-connect架构与实现当前默认2026-12-29)；第 1–13 节为旧 CDP 图形容器方案的设计与审查记录，现仅作为 `VPN_DRIVER=cdp` 回退模式的参考保留。**
+>
+> 状态：纯协议模式 P0–P4 与 CDP 回退均已实施
+> 关联模块：`apps/api`（`vpn-admin`、`common/times-proxy.ts`）、`apps/web`（`/vpn-admin`）、`docker/`、`scripts/build-zju-connect.sh`
 > 前置文档：[README.md](../../README.md)、[docker/DEPLOY.md](../../docker/DEPLOY.md)、[ARCHITECTURE.md](./ARCHITECTURE.md)
 
 ---
@@ -447,4 +450,142 @@ docker compose logs fuck-api | grep 工时上游代理   # 工时上游代理：
 8. **部署与文档**：compose 挂载改为 `${FUCK_API_HOST_DIR:-/home/fuck-working/apps/api}:/app`，`10016` 仅绑 `127.0.0.1`，`MAIL_USER` 默认 `am@logacg.com` 避免空串覆盖；`my.conf` 补齐 `/api/` 反代与 `/vpn-admin` noindex/Basic Auth 模板（HTTPS 证书路径需按服务器实际配置）；同步 `ARCHITECTURE.md`（含裸 JSON 响应例外说明）、`README.md`、`DEPLOY.md`、`apps/api/.env.example`。
 9. **已知残留限制**：kenvix 自带登录脚本 `is_logged()` 不识别 iwork 跳转，`--login_timeout=86400` 仅从启动锚点延后约 24h 的自动 `open_portal()`，未根除（彻底方案是自定义精简入口脚本，仅保留客户端+VNC+Chromium）；OpenResty 的 HTTPS 证书仍需在服务器配置。
 10. **测试**：修复 3 个因 `https-proxy-agent` 打包报 `Dynamic require of "net"` 的测试 stub，并同步修正 12/14 缓存/回退策略改动导致的 2 处陈旧断言；后端 5 个测试文件与前端 `vpn-admin-status` 5 个用例全部通过，`tsc --noEmit` 与 `vue-tsc --noEmit` 通过。
+
+> 注：本节（第 13 / 13.1 节）描述的 CDP、Chromium 截图、VNC 兜底、kenvix 自动重刷限制均只对应现在的 `VPN_DRIVER=cdp` 回退模式。
+
+---
+
+## 14. 方案 B：纯协议 aTrust（zju-connect）架构与实现（当前默认，2026-12-29）
+
+### 14.1 背景与动机
+
+官方 aTrust Linux 客户端 GUI 依赖 Electron（`aTrustTray`）、容器内 Chromium、Xvnc 与桌面环境，CDP 控制还需 socat 桥接并处理 Chromium `Host` 头校验与 kenvix 每 ~24h `open_portal()` 重刷。调研发现开源纯协议客户端 [zju-connect](https://github.com/mythologyli/zju-connect)（固定 `v1.3.1`）支持 `-client-data-file` 直接复用门户 `sid` Cookie 建立纯用户态隧道（无需 TUN 网卡、`NET_ADMIN` 或官方内核模块），因此把「认证链」收归后端纯 HTTP 实现，把「隧道」交给单二进制子进程。
+
+实测资源对比（Mac 本机 PoC，相同内网目标）：
+
+| 指标 | 旧官方图形容器（`atrust-test` / kenvix） | 纯协议 `zju-connect` v1.3.1 |
+| --- | --- | --- |
+| 内存 | **475.9 MiB**（Docker 限额 1.92 GiB） | **14.8 MiB RSS**（约省 97%） |
+| 空闲 CPU | **14.71%** | **0.00%** |
+| 组件栈 | Electron + Chromium + Xtigervnc + 桌面 + aTrustAgent + socat | 单个 14.9MB 静态 Go 二进制 |
+| 访问 `https://times.gzbdgc.com.cn:8099/` | HTTP 200 | HTTP 代理 / SOCKS5 均 **HTTP 200（约 0.2s）** |
+
+### 14.2 运行时架构
+
+```text
+浏览器 /vpn-admin（独立口令 + IP 限流 + noindex）
+   │  HTTPS（OpenResty 反代 127.0.0.1:10016）
+   ▼
+fuck-api（NestJS，单进程容器）
+   ├─ VpnAdminService
+   │    ├─ driver=protocol → VpnProtocolService（VPN_DRIVER 默认 protocol）
+   │    │     ├─ 纯 HTTP 认证链：钉钉扫码 → 票据跳转 → reportEnv(签名) → authCheck → auth/sms
+   │    │     ├─ 凭证落盘：data/vpn-admin/client-data.json（0600）+ protocol-device.json
+   │    │     └─ 守护子进程：zju-connect --protocol atrust --http-bind 127.0.0.1:10881 --socks-bind 127.0.0.1:11081
+   │    └─ driver=cdp（回退）→ VpnCdpService（CDP 截图/点选/填码，见 3–13 节）
+   ├─ VpnProbeService：经 VPN_PROBE_PROXY（回退 TIMES_PROXY_URL → 127.0.0.1:10881）探 times 严格 2xx
+   │    成功缓存 60s（VPN_PROBE_INTERVAL_SECONDS），失败缓存 10s；后端启动 8s 后强制复查一次
+   └─ 业务出口：TimesClient / TimesheetService axios 与工时 Playwright（bypass 钉钉域名）走 TIMES_PROXY_URL
+```
+
+默认 `docker-compose.yaml` **只有 `fuck-api` 一个服务**；`10016→10002` 仅绑宿主 `127.0.0.1`，`10881/11081` 只监听容器内回环且不映射宿主。后端 `main.ts` 启用 `app.enableShutdownHooks()`，`onModuleDestroy` 终止子进程，实测 `SIGTERM` 后 API 与 10881 端口同时释放。
+
+### 14.3 纯 HTTP 认证链时序（VpnProtocolService）
+
+所有门户请求自带排序 query `clientType=SDPBrowserClient&platform=Mac&lang=en-US`、请求头 `x-csrf-token`、`x-sdp-traceid`（16 字节随机 hex）、`x-sdp-env`（base64 `{"deviceId":"..."}`），Cookie 由内置 jar 按域维护；业务超时 15s，重定向链最多跟随 8 跳（手动解析 `Location` 以捕获中间跳转 URL 参数）。
+
+1. **初始化二维码（刷码）**：`GET <portalOrigin>/passport/v1/public/authConfig?clientType=...&needTicket=1`（参数经 `baseQuery` 排序）→ 在 `data.authServerInfoList` 中找 `loginDomain === 'dingtalk'` 的项取 `dingTalkQrcodeConf` → 用 `conf.require_url/appid/response_type/scope/state/redirect_uri` 拼出门户回跳地址 `gotoUrl` → 调钉钉 `GET https://login.dingtalk.com/user/qrcode/generate?bizScene=http_third_party&sceneId=<appId>`（带 `Referer: https://login.dingtalk.com/login/qrcode.htm`）取 `result` 作为 `qrToken` → 用 `qrcode` 包把
+   `https://oapi.dingtalk.com/connect/qrcommit?showmenu=false&code=<qrToken>&appid=<appId>&redirect_uri=<redirectUri>` 渲染成 300px PNG DataURL 直接返回前端。
+   - **铁律 ①**：`authConfig` **每次调用都会重置门户 `sid`**。因此只在刷码时调用并保存 `csrfToken` 与 `signKey`，扫码后绝不能再调；前端二维码未扫时后端超过 `QR_AUTO_REFRESH_MS = 105s` 自动换新。
+2. **轮询扫码结果**：每 `1.8s` `POST https://login.dingtalk.com/login/login_with_qr`（表单 `qrCode=<qrToken>`、`goto=<gotoUrl>`、`pdmToken=''`、`bizScene='http_third_party'`、`sceneId=<appId>`，带钉钉 Origin/Referer）→ `data.success` 时从 `data.data` 取 `loginTmpCode`（若返回值内嵌 `loginTmpCode=` 则用正则提取）；响应 JSON `code === '11019'`（字符串，过期/失效）时自动重新走第 1 步换码。
+3. **换门户票据**：GET `<gotoUrl>&loginTmpCode=<tmpCode>` 跟随跳转链（钉钉域 → 门户 `qrcode_middle.html`），从最终 URL 的 `data` JSON 参数解析出 `ticket`（及 `nextService` / `nextServiceList`）。
+4. **签名上报环境**：`POST /passport/v1/public/reportEnv`（带 `ticket` 与设备环境字段及 `X-Request-Sig` 请求头），返回 `code: 0`。
+   - **铁律 ②**：必须先成功 `reportEnv` 再进入 `runAuthChain` / `authCheck`，否则 `authCheck` 不认钉钉扫码结果。
+5. **认证链推进 `runAuthChain`**（最多 `MAX_AUTH_CHAIN_STEPS = 8` 步，防死循环）：
+   - `auth/authCheck`：`GET /passport/v1/auth/authCheck`；返回 `code = 75500006`（already logged in，重复登录保护）直接 `break` 视为链完成；否则取 `nextService` / `nextServiceList` 继续；
+   - `auth/sms`：记录 `authId`（决定后续请求是否带 `authId` 参数及使用带 `authId` 的 JSON body），请求 `GET /passport/v1/public/phoneNumber` 取 `maskIdentifierValue`（如 `136****5005`），置内部状态 `sms_waiting`，并**立即调用一次 `sendSmsInternal` 自动下发短信**：`GET /passport/v1/auth/sms?action=sendsms`（有 `authId` 时附加 `isPrevEffect=0&taskId=&authId=<authId>`），`code === 0 || code === 75500401` 视为已发送并记录 `lastSmsSentAt` 供 55s 重发冷却计时；
+   - `auth/accessCheck`：`POST /passport/v1/auth/accessCheck`（JSON `{}`）取下一跳 `nextService`；其余非空 `nextService` 依次跟随直到无下一跳。
+6. **提交短信验证码 `submitSms`**：非 `sms_waiting` 阶段返回提示、并发锁 `flowBusy` 防重入、格式校验 4–8 位数字；`POST /passport/v1/auth/sms?action=checkcode`（`extraQuery` 带 `action=checkcode` 及可选 `authId`）：
+   - 有 `authId` 时 body 为 JSON `{ isPrevEffect: false, code, skipSecondaryAuth: '0', taskId: '', authId }`；无 `authId` 时为表单 `{ code, skipSecondaryAuth: '0' }`；
+   - `j.code === 0` 且满足 `data.onlineInfo.isOnline === true` 或（`nextService` 为空且 `nextServiceList` 为空）即视为上线；否则继续跑 `runAuthChain(nextService, nextList, false)`，链走完且不再要短信同样视为上线；
+   - 返回非 0 时把门户 `message` 透出，并用 `/(\d+)\s+attempts?\s+left/i` 解析 `smsAttemptsLeft` 返回给前端（CDP 模式仍为 `null`）。
+7. **拉起隧道并确认**：上线后 `onPortalLoggedIn()` 从 Cookie jar 提取门户域 Cookie（**必须含 `sid`**，缺失则抛错）写成 `zju-connect` `ClientAuthData` JSON（`{ cookies, device_id, mac_addresses }`），**原子写入** `client-data.json`（先写 `.pid.tmp` 再 `rename`），重启 `zju-connect` 子进程。协议层随后 `waitForProxyPort(10_000)` 等 HTTP 代理端口监听，`VpnAdminService.submitSms` 紧接着 `refreshShared(forceProbe = result.submitted && isProtocol)` 立即做真实探针（成功直接返回 `logged_in`），并在后台 4s / 10s 再补两次强制复查兜底。
+
+### 14.4 签名算法（reportEnv `X-Request-Sig`）
+
+来自 `authConfig` 返回的 `data.antiMITMAttackData`（`devicePubKeyMod`、`devicePubKeyExp`、`challenge`）与 `vpn-protocol.service.ts` 顶部定义的门户公开盐常量 `SDP_SIGN_SALT`：
+
+```text
+first  = SHA256(devicePubKeyMod + devicePubKeyExp + SDP_SIGN_SALT)          # 原始 32 字节
+second = SHA256(UPPER_HEX(first) + challenge)                               # 原始 32 字节
+signKey = first XOR second                                                  # 逐字节异或
+X-Request-Sig = UPPER_HEX( HMAC_SHA256(signKey, fullPathWithSortedQuery || bodyBytes) )
+```
+
+- `fullPathWithSortedQuery` 含路径与排序后的 query（如 `/passport/v1/public/reportEnv?clientType=...&lang=...`），无 body 时拼空字节；输出为**大写 hex**。
+- 当前实现只对显式 `sign: true` 的请求加 `X-Request-Sig`（关键为 `reportEnv`），与 PoC 验证一致，避免短信接口误签导致参数校验差异。
+- 服务端在错误响应中下发新 `csrfToken` 时会自动吸收（`parsed.data.csrfToken`）更新本地 token。
+
+### 14.5 zju-connect 子进程参数与守护策略
+
+**二进制解析顺序**：`ZJU_CONNECT_BIN` → `path.resolve('bin/zju-connect')`（容器 `/app` cwd 下即 `/app/bin/zju-connect`）→ `<api包根>/bin/zju-connect`（本地 `dist/vpn-admin` 上溯两级即 `apps/api/bin/zju-connect`）→ PATH 中的 `zju-connect`。找不到可执行文件时写明确报错到 `message` 并走退避重试。
+
+**启动参数（pflag，必须双横杠 `--`）**：
+
+```bash
+zju-connect \
+  --protocol atrust \
+  --server <portal hostname> --port <portal port，默认 443> \
+  --client-data-file <dataDir>/client-data.json \
+  --device-id <持久化于 protocol-device.json 的设备标识> \
+  --http-bind 127.0.0.1:10881 \
+  --socks-bind 127.0.0.1:11081 \
+  --update-best-nodes-interval 300
+```
+
+- **不传 `--keep-alive-url`**：v1.3.1 未指定该参数时走内网 DNS 解析保活，保持隧道与 NAT 活跃且无 HTTP 长连接复用导致的 `EOF` 噪音（指定 URL 反而偶发打印对端关闭空闲连接的 `EOF` 日志）。
+- 不支持 `-session-refresh-interval`（该配置只存在于 config.toml，CLI 无同名 flag，传了会直接 exit 1）；单横杠长参数会被 pflag 拆成短参数组合报错。
+- **守护与代际保护**：用 `tunnelGeneration` 代际号区分新旧子进程，主动重启旧进程的 `exit` 回调直接忽略，避免误标错误/误杀新进程；非主动退出且已有 `client-data.json` 时按 `5s → 10s → 20s → 40s → 60s`（上限 60s）指数退避自动重启，**最多连续 8 次**后停止重试等待人工重新登录；停止子进程先 `SIGTERM`，3s 未退补 `SIGKILL`。
+- **设备指纹**：首次启动生成 16 字节随机 hex 的 `deviceId` 与本地管理 MAC `02:<5 字节随机 hex>`，以 `0600` 权限持久化到 `data/vpn-admin/protocol-device.json`（`macAddresses` 数组异常为空时兜底 `02:00:00:00:00:01`），避免每次刷码被门户视为全新终端。
+
+### 14.6 管理台状态映射与接口契约
+
+纯协议模式下 `VpnAdminService` 状态合成（前端 `VpnAdminState` 枚举保持不变）：
+
+| 条件（按优先级） | 管理台 state |
+| --- | --- |
+| 探针通过（经隧道访问 `times.gzbdgc.com.cn:8099` 严格 2xx、`maxRedirects: 0`） | `logged_in` |
+| 协议内部状态 `sms_waiting` | `sms_waiting` |
+| 协议内部状态 `qr_waiting` / `qr_scanned` | `qr_waiting`（`qrImage` 直接用后端 DataURL，不截图） |
+| 探针连续失败 ≥ `FAILURE_THRESHOLD`（3 次） | `session_expired` |
+| 其余（含启动初期隧道尚未监听的窗口） | 前态为 `logged_in` 保持 `logged_in`，否则 `session_expired` |
+
+- `browser_unavailable` 与 `qr_expired` 在正常纯协议流程中不产生（过期二维码后端 105s 自动换新），前端仅作兼容保留；`browser_unavailable` 文案已按 `driver` 区分。
+- 接口与限流：`/status` 免鉴权；其余需 `X-VPN-Admin-Token`，带 `Cache-Control: no-store`。`VpnRateLimitGuard` 规则：`/sms` 5 次/min、`/sms/resend` 3 次/min、`/qr/refresh` 6 次/min、`/test-mail` 3 次/5min；口令连续错误按 IP 限流（10min 20 次后 429）。
+- 重发冷却：协议层 `SMS_RESEND_MIN_INTERVAL_MS = 55s`（内部 `smsResendWaitSeconds()` 计算剩余秒数，冷却中调用 `resendSms` 不发请求，直接返回 `发送太频繁，请 N 秒后再试`），前端按接口返回展示倒计时；路由守卫层再做 IP 限流双保险。
+- 告警邮件：类型、冷却（默认 6h，发送成功才记冷却）与失败重试（2s/5s）机制沿用 §13.1；「会话失效」邮件中的服务器验证命令已改为容器内 `curl -x <VPN_PROBE_PROXY 或 http://127.0.0.1:10881>`（不再写死 `fuck-atrust:8888`）。
+- 前端 `/vpn-admin`：纯协议模式隐藏所有「用 VNC 登录」入口，显示「运行模式：纯协议（zju-connect）」、脱敏手机号 `smsPhoneHint` 与「重发短信（Ns）」按钮；`session_expired` 卡片同时展示后端 `message` 实时进度。
+
+### 14.7 配置项与覆盖优先级
+
+- `getVpnDriver()`：读 `VPN_DRIVER`，仅显式 `cdp`（忽略大小写/首尾空格）走回退，其余一律 `protocol`。
+- `getTimesProxyUrl()`：优先 `TIMES_PROXY_URL`；未设置时 `cdp` 返回 `undefined`（直连，与历史一致），`protocol` 返回 `http://<VPN_PROTOCOL_HTTP_BIND>`（默认 `http://127.0.0.1:10881`）。
+- `VpnProbeService` 代理：`VPN_PROBE_PROXY` → `getTimesProxyUrl()` → 空（直连）。因此纯协议本地开发只需设 `VPN_DRIVER=protocol`（或不设）即可自动串通探针与业务代理。
+- 门户源 `portalOrigin`：`VPN_PROTOCOL_PORTAL_ORIGIN` → `new URL(VPN_PORTAL_URL).origin` → `https://117.187.5.139:44431`。
+- **Docker 环境变量优先级**：compose `environment` 注入值 > 容器内 `/app/.env`（`ConfigModule` 默认不覆盖已有 `process.env`）。默认 compose 固定写入 `VPN_DRIVER`、`TIMES_PROXY_URL`、`VPN_PROTOCOL_HTTP_BIND` 等；修改这些键需编辑 `docker-compose.yaml`（详见 `docker/DEPLOY.md`）。
+
+### 14.8 已验证项与已知限制 / 风险
+
+已实测通过：
+
+- 钉钉扫码 → `reportEnv`（`code:0`）→ `authCheck` → 短信发送/校验成功（返回 `onlineInfo.isOnline: true`）；凭证落盘后**重启 Nest 后端无需扫码**即可复用 `sid` 拉起隧道，启动 8s 复查后状态变 `logged_in`（探针延迟约 200ms）。
+- `SIGTERM` 停止后端后 `zju-connect` 子进程随之退出，`10021` 与 `10881` 端口全部释放；重复用旧实例日志/代际验证不会误杀新进程。
+- 全量 71 个单测（含新增 `vpn-protocol.service.test.mjs` 7 个用例：签名派生/排序 query/认证步骤解析/`getTimesProxyUrl` 默认与回退/管理台纯协议分支状态映射与 `smsAttemptsLeft` 透传）通过；`api` / `web` build 通过；两份 compose `docker compose config` 校验通过。
+
+已知限制与风险：
+
+1. **跨天会话过期仍需人工一次**：aTrust 门户会话本身有有效期（约一天量级），过期后仍需在 `/vpn-admin` 完成「钉钉扫码 + 手机短信验证码」，短信码无法绕过。免扫码恢复仅在 `sid` 仍有效时成立。
+2. **终端合规上报精简**：`reportEnv` 上报的是浏览器型环境信息而非官方 Windows/Mac 客户端完整采集项。若深信服后续收紧终端合规/沙箱检测导致会话被踢或隧道拒绝，使用 `docker-compose.cdp.yaml`（`VPN_DRIVER=cdp`）一键回退官方图形容器。
+3. **非致命启动日志**：复用旧 `sid` 启动时 `zju-connect` 可能打印 `aTrust anti-MITM request nonce mismatch`，随后正常输出 `Already logged in` 并建隧道，属 v1.3.1 已知现象，不影响代理可用性（以探针实测 2xx 为准）。
+4. **上线服务器差异**：容器内时区/网络栈与 Mac 本机不同；生产首次切换需确认二进制为 Linux amd64（`scripts/build-zju-connect.sh` 产出）、`chmod +x`、容器内 `curl -x http://127.0.0.1:10881` 通、OpenResty HTTPS 与真实 `MAIL_PASS` 已配置。
 

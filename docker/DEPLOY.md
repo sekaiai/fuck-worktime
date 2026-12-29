@@ -183,19 +183,27 @@ docker compose -f docker-compose.cdp.yaml up -d
   - 状态持久化：`apps/api/data/vpn-admin/status.json`；凭证持久化：`apps/api/data/vpn-admin/client-data.json` 与设备标识 `protocol-device.json`。
 - `main.ts` 启用了 `app.enableShutdownHooks()`，后端收到 `SIGTERM`（如 `docker stop`）时会先停止子进程 `zju-connect` 再退出，不留孤儿进程。
 
-### 环境变量一览（docker/.env）
+### 环境变量一览
+
+**生效位置说明**：后端进程读的是容器环境变量（优先级高于 `/app/.env`）。在 `docker-compose.yaml` 中，`VPN_DRIVER=protocol`、`TIMES_PROXY_URL`、`VPN_PROBE_PROXY`、`ZJU_CONNECT_BIN=/app/bin/zju-connect`、`VPN_PROTOCOL_HTTP_BIND` / `SOCKS_BIND` 是**写死注入**的，要改它们需编辑 compose 文件；下表中其余以 `${VAR}` 引用的变量才从 **`docker/.env`** 读取。`PORT` 未在 compose 注入（默认容器内 `10002`），请勿在 `apps/api/.env` 中改成其他端口以免 `10016:10002` 映射失效。
 
 | 变量 | 说明 |
 | --- | --- |
-| `VPN_ADMIN_TOKEN` | 管理台管理员口令（必填，强随机串） |
+| `VPN_DRIVER` | `protocol`（默认，纯协议 zju-connect）或 `cdp`（回退图形容器）；`docker-compose.cdp.yaml` 已自动注入 `cdp` |
+| `VPN_ADMIN_TOKEN` | 管理台管理员口令（必填，强随机串；默认占位值 `change-me-admin-token` 视为未配置） |
 | `VPN_CONSOLE_URL` | 管理台公网地址，用于邮件内直达链接，如 `https://ys.kun123.fun/vpn-admin` |
-| `VPN_PROTOCOL_PORTAL_ORIGIN` | 纯协议模式门户源，默认 `https://117.187.5.139:44431` |
+| `TIMES_PROXY_URL` | 工时请求代理；纯协议模式留空即自动使用 `http://<VPN_PROTOCOL_HTTP_BIND>`（默认 `http://127.0.0.1:10881`） |
+| `VPN_PROTOCOL_PORTAL_ORIGIN` | 纯协议模式门户源，默认 `https://117.187.5.139:44431`（未设时回退解析 `VPN_PORTAL_URL` 的 origin） |
+| `ZJU_CONNECT_BIN` | `zju-connect` 路径，默认 `/app/bin/zju-connect`（依次查 `cwd/bin`、`<api>/bin`、PATH） |
+| `VPN_PROTOCOL_HTTP_BIND` / `VPN_PROTOCOL_SOCKS_BIND` | 隧道本地代理监听地址，默认 `127.0.0.1:10881` / `127.0.0.1:11081`（仅回环，不映射宿主） |
+| `VPN_PROBE_PROXY` | 探针代理，留空自动跟随 `TIMES_PROXY_URL` / 纯协议默认代理 |
+| `VPN_PROBE_INTERVAL_SECONDS` / `VPN_PROBE_TIMEOUT_MS` | 探针节奏（成功缓存 60s、失败缓存 10s）与单次超时，默认 `60` / `8000` |
 | `MAIL_USER` | 发信账号（默认 `am@logacg.com`），收件人也默认同此账号 |
 | `MAIL_PASS` | QQ 邮箱授权码；留空则禁用邮件，不影响探针与页面 |
 | （内置默认） | SMTP 固定为 `smtp.qq.com:587`、`secure=false`，无需配置 |
 | `VPN_ALERT_COOLDOWN_HOURS` | 同一告警重复发送冷却，默认 6 小时 |
 | `VPN_SMS_TIMEOUT_MINUTES` | 等待短信验证超时告警阈值，默认 10 分钟 |
-| `VPN_QR_TTL_SECONDS` | 二维码前端倒计时估算时长，默认 120 秒 |
+| `VPN_QR_TTL_SECONDS` | 前端二维码有效期倒计时估算时长，默认 120 秒（纯协议后端另按内置 `QR_AUTO_REFRESH_MS = 105s` 自动换新二维码） |
 | `ATRUST_VNC_PASSWORD` | **仅回退 `cdp` 模式需要** |
 
 ### 接口
@@ -205,8 +213,8 @@ docker compose -f docker-compose.cdp.yaml up -d
 - `GET /status`：轻量状态（`state`、`lastCheckAt`、`lastSuccessAt`、`probeLatencyMs`、`consecutiveFailures`、`vpnAdminEnabled`、`driver`）
 - `GET /state`：控制台全量快照（含 `driver`、`qrImage` data URL、`qrVersion`、`qrExpiresAt`、`smsPhoneHint`、`smsExpiresAt`、`sessionExpiredAlertAt`、`smsAttemptsLeft`、`message`、`events` 等）
 - `POST /qr/refresh`：刷新登录二维码（纯协议模式重新走 `authConfig` 并生成钉钉二维码；按 IP 限流 6 次/分钟）
-- `POST /sms`：提交短信验证码 `{ "code": "123456" }`（按 IP 限流 5 次/分钟；错误次数超限时返回门户提示）
-- `POST /sms/resend`：重发短信验证码（纯协议模式，内部 55s 冷却 + 按 IP 限流 3 次/分钟）
+- `POST /sms`：提交短信验证码 `{ "code": "123456" }`（按 IP 限流 5 次/分钟；错误次数超限时返回门户提示）。纯协议模式下进入短信环节时已**自动发送首条验证码**；校验通过后接口会等待 `10881` 代理监听（最多约 10s）并立即强制探针一次再返回，因此成功时通常直接看到 `logged_in`（前端该请求超时为 25s）
+- `POST /sms/resend`：重发短信验证码（纯协议模式，内部 55s 冷却 + 按 IP 限流 3 次/分钟；前端超时 20s）
 - `POST /test-mail`：发送测试邮件验证 SMTP 配置（按 IP 限流 3 次/5 分钟）
 
 所有接口响应带 `Cache-Control: no-store`；口令连续错误按 IP 限流，返回 429。
