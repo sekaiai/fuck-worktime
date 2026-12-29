@@ -1,6 +1,6 @@
 # VPN 登录管理台实施方案
 
-> 状态：设计定稿、待实施（P0 已落地并合并）
+> 状态：P0–P4 已实施（2026-12-29，实现差异见第 13 节）
 > 关联模块：`apps/api`、`apps/web`、`docker/`
 > 前置文档：[README.md](../../README.md)、[docker/DEPLOY.md](../../docker/DEPLOY.md)、[ARCHITECTURE.md](./ARCHITECTURE.md)
 
@@ -413,3 +413,24 @@ docker compose logs fuck-api | grep 工时上游代理   # 工时上游代理：
 3. 是否接受把短信验证码经网页提交（后端 CDP 代填）这一交互；若合规不允许，降级为「网页只展示二维码与状态，短信仍在 VNC 输入」。
 4. 是否允许调整 kenvix 容器启动脚本（去掉其自动登录循环、仅保留 aTrust 客户端与浏览器），或仅加大 `--login_timeout`。
 5. 是否需要主站侧「VPN 掉线提示」（只读 `/status` 联动），或保持后台与主站零耦合。
+
+---
+
+## 13. 实施记录（2026-12-29）
+
+- 新增后端 `apps/api/src/vpn-admin/`：`vpn-admin.controller.ts`、`vpn-admin.service.ts`、`vpn-admin.store.ts`、`vpn-cdp.service.ts`、`vpn-probe.service.ts`、`vpn-mailer.service.ts`、`admin-auth.guard.ts`、`public.decorator.ts`、`dto/submit-sms.dto.ts`；注册于 `AppModule`
+- 鉴权：`X-VPN-Admin-Token` 对比 `VPN_ADMIN_TOKEN`（timingSafeEqual），`GET /api/vpn-admin/status` 免鉴权；未配置 token 返回 503
+- CDP 桥：compose 新增 `fuck-atrust-cdp`（与 `fuck-atrust` 共享网络命名空间，`socat` 转发 9222 → 127.0.0.1:55555）；后端通过 `VPN_CDP_URL=http://fuck-atrust:9222` 访问
+- 页面状态读取、二维码截取（clip 到二维码 iframe 区域）、刷新与短信提交流程按 3.5 节实现；登录失效后 `POST /qr/refresh` 先 `Page.navigate` 回门户登录页
+- 状态机：探针每 60s 经代理访问工时站点；连续失败 3 次判 `session_expired`；页面处于 `qr_waiting/sms_waiting/qr_expired` 时以页面状态为准；其余以探针结果为准
+- 告警：会话失效、二维码过期、短信验证超时（默认 10 分钟）、恢复通知；同类告警按 `VPN_ALERT_COOLDOWN_HOURS`（默认 6h）去重，持久化在 `apps/api/data/vpn-admin/status.json`
+- 邮件：`nodemailer`，环境变量 `SMTP_HOST/SMTP_PORT/SMTP_SECURE/SMTP_USER/SMTP_PASS/MAIL_FROM/MAIL_TO`；未配置时仅记录事件不报错
+- 前端：`apps/web/src/views/VpnAdminView.vue`、`apps/web/src/api/vpn-admin.ts`、`apps/web/src/utils/vpn-admin-status.ts`；路由 `/vpn-admin`（`requiresAuth: false`）；`request.ts` 的 `shouldBypassAuthGate` 放行 `/vpn-admin/`
+- 相对设计稿的调整：
+  - 状态卡不展示「内网路由 38 条」（后端无法读取另一容器路由表），改为「连续失败次数 / 最近成功时间 / 探针延迟」；
+  - 验证码输入使用单个真实输入框（不画 6 个分格），兼容 4–8 位数字；
+  - `smsAttemptsLeft` 目前固定返回 `null`（页面无稳定字段可解析剩余尝试次数）
+- 新增依赖：`nodemailer`、`ws`（`apps/api`）及对应类型
+- 验证：`pnpm build:api`、`pnpm build:web` 通过；本地与 aTrust 测试容器联调 `/status` 返回 `logged_in`、无 token 401、`/state` 返回快照、`/qr/refresh` 会话有效时保持 `logged_in`、`/sms` 格式校验 400、`/test-mail` 未配置时返回提示；前端用 mock 快照检查了桌面/移动端渲染
+- 待在服务器验证：真实短信验证码提交、二维码过期/会话失效的邮件送达、生产域名下 `/vpn-admin` 页面与 OpenResty 配置
+

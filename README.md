@@ -134,8 +134,9 @@ docker compose up -d
 
 当前 `times.gzbdgc.com.cn:8099` 仅经 aTrust 零信任 VPN 可达。`docker/docker-compose.yaml` 已内置 `fuck-atrust` 服务（`kenvix/docker-atrust-autologin`），容器内提供 HTTP 代理 `8888`，`fuck-api` 通过 `TIMES_PROXY_URL=http://fuck-atrust:8888` 仅将工时相关请求走代理。
 
-- 首次登录需经 SSH 隧道 + VNC 完成钉钉扫码与短信验证码（`ssh -L 5901:127.0.0.1:5901 user@server`）
-- 镜像离线导入、`docker/.env` 配置、验证与重登步骤见 [docker/DEPLOY.md](docker/DEPLOY.md)
+- 首次登录可访问独立运维页 `/vpn-admin`：页面展示钉钉二维码、接收短信验证码并实时显示 VPN 会话状态；也可继续用 SSH 隧道 + VNC 兜底（`ssh -L 5901:127.0.0.1:5901 user@server`）
+- `/vpn-admin` 使用独立管理员口令（环境变量 `VPN_ADMIN_TOKEN`），不依赖主站登录态；VPN 失效、二维码过期、短信验证超时时按 `SMTP_*` 配置发送邮件提醒
+- 镜像离线导入、`docker/.env` 配置（`VPN_ADMIN_TOKEN`、`SMTP_*` 等）、验证与重登步骤见 [docker/DEPLOY.md](docker/DEPLOY.md)
 - 不设置 `TIMES_PROXY_URL` 时后端行为与直连完全一致，可随时回滚
 
 ## 常用命令

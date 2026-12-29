@@ -13,7 +13,7 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - URLWIN=1
-      - ATRUST_OPTS=--portal_address="https://117.187.5.139:44431" --login_timeout=1800
+      - ATRUST_OPTS=--portal_address="https://117.187.5.139:44431" --login_timeout=86400
       - "PASSWORD=${ATRUST_VNC_PASSWORD}"
     volumes:
       - ./atrust-data:/root
@@ -26,6 +26,18 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  # 共享 fuck-atrust 网络命名空间，把 Chromium 调试端口 55555 以 9222 暴露给 compose 内网；
+  # 不映射到宿主机，仅 fuck-api 可通过 http://fuck-atrust:9222 访问
+  fuck-atrust-cdp:
+    image: kenvix/docker-atrust-autologin:latest
+    container_name: fuck-atrust-cdp
+    restart: unless-stopped
+    depends_on:
+      - fuck-atrust
+    network_mode: "service:fuck-atrust"
+    entrypoint: ["/usr/bin/socat"]
+    command: ["TCP-LISTEN:9222,bind=0.0.0.0,reuseaddr,fork", "TCP:127.0.0.1:55555"]
 
   fuck-api:
     image: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/mcr.microsoft.com/playwright:v1.59.1-jammy
@@ -41,6 +53,22 @@ services:
       - NODE_ENV=production
       - TZ=Asia/Shanghai
       - TIMES_PROXY_URL=http://fuck-atrust:8888
+      - VPN_CDP_URL=http://fuck-atrust:9222
+      - VPN_ADMIN_TOKEN=${VPN_ADMIN_TOKEN}
+      - VPN_PORTAL_URL=${VPN_PORTAL_URL:-https://117.187.5.139:44431/portal/#/login}
+      - VPN_PROBE_URL=${VPN_PROBE_URL:-https://times.gzbdgc.com.cn:8099/}
+      - VPN_PROBE_PROXY=${VPN_PROBE_PROXY:-http://fuck-atrust:8888}
+      - VPN_CONSOLE_URL=${VPN_CONSOLE_URL:-}
+      - VPN_ALERT_COOLDOWN_HOURS=${VPN_ALERT_COOLDOWN_HOURS:-6}
+      - VPN_SMS_TIMEOUT_MINUTES=${VPN_SMS_TIMEOUT_MINUTES:-10}
+      - VPN_QR_TTL_SECONDS=${VPN_QR_TTL_SECONDS:-120}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-465}
+      - SMTP_SECURE=${SMTP_SECURE:-true}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASS=${SMTP_PASS:-}
+      - MAIL_FROM=${MAIL_FROM:-}
+      - MAIL_TO=${MAIL_TO:-}
     depends_on:
       - fuck-atrust
     ports:
