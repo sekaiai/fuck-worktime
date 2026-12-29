@@ -21,6 +21,15 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/vpn-admin',
+    name: 'vpn-admin',
+    component: () => import('../views/VpnAdminView.vue'),
+    // 独立运维管理台：不走主站用户登录守卫，使用独立的 X-VPN-Admin-Token 鉴权
+    meta: {
+      requiresAuth: false,
+    },
+  },
+  {
     path: '/dingtalk-login',
     name: 'dingtalk-login',
     component: () => import('../views/DingtalkAuthView.vue'),

@@ -53,7 +53,9 @@ function shouldBypassAuthGate(path: string): boolean {
     // 手机号登录已停用：接口注释后不再放行
     // path.startsWith('/dingtalk/user-by-phone') ||
     path.startsWith('/dingtalk/qrcode') ||
-    path.startsWith('/dingtalk/status')
+    path.startsWith('/dingtalk/status') ||
+    // 独立运维管理台：使用 X-VPN-Admin-Token，不走用户登录态
+    path.startsWith('/vpn-admin/')
   );
 }
 
