@@ -50,6 +50,21 @@ let pollTimer: number | null = null;
 let clockTimer: number | null = null;
 let fetchSeq = 0;
 let lastQrRefreshAt = 0;
+let disposed = false;
+let activeFetchController: AbortController | null = null;
+let originalTitle = '';
+let robotsMetaEl: HTMLMetaElement | null = null;
+
+function formatShortTime(iso: string | null | undefined): string {
+  if (!iso) {
+    return '';
+  }
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) {
+    return '';
+  }
+  return new Date(ts).toLocaleString('zh-CN', { hour12: false });
+}
 
 const state = computed<VpnAdminState>(() => snapshot.value?.state ?? 'browser_unavailable');
 const stateMeta = computed(() => getVpnStateMeta(state.value));
@@ -95,6 +110,31 @@ const qrExpiringSoon = computed(() => {
   const diff = Date.parse(expiresAt) - now.value;
   return Number.isFinite(diff) && diff <= 30000;
 });
+const qrExpiredByCountdown = computed(() => {
+  const expiresAt = snapshot.value?.qrExpiresAt;
+  if (!expiresAt) {
+    return false;
+  }
+  const diff = Date.parse(expiresAt) - now.value;
+  return Number.isFinite(diff) && diff <= 0;
+});
+const smsTimeoutRemaining = computed(() => {
+  const expiresAt = snapshot.value?.smsExpiresAt;
+  if (!expiresAt) {
+    return '';
+  }
+  const diff = Math.max(0, Date.parse(expiresAt) - now.value);
+  if (!Number.isFinite(diff)) {
+    return '';
+  }
+  const total = Math.ceil(diff / 1000);
+  const minutes = String(Math.floor(total / 60)).padStart(2, '0');
+  const seconds = String(total % 60).padStart(2, '0');
+  return `${minutes}:${seconds}`;
+});
+const sessionExpiredAlertText = computed(() =>
+  formatShortTime(snapshot.value?.sessionExpiredAlertAt),
+);
 
 function clearPollTimer(): void {
   if (pollTimer !== null) {
@@ -105,11 +145,12 @@ function clearPollTimer(): void {
 
 function applySnapshot(next: VpnAdminSnapshot): void {
   snapshot.value = next;
-  if (next.qrImage && next.qrVersion && next.qrVersion !== qrVersion.value) {
-    qrSrc.value = next.qrImage;
-    qrVersion.value = next.qrVersion;
-  }
-  if (next.state !== 'qr_waiting' && next.state !== 'qr_expired') {
+  if (next.qrImage && next.qrVersion) {
+    if (next.qrVersion !== qrVersion.value) {
+      qrSrc.value = next.qrImage;
+      qrVersion.value = next.qrVersion;
+    }
+  } else {
     qrSrc.value = '';
     qrVersion.value = null;
   }
@@ -128,7 +169,7 @@ function handleAuthFailure(error: unknown): boolean {
 
 function schedulePoll(): void {
   clearPollTimer();
-  if (needsToken.value || document.hidden) {
+  if (disposed || needsToken.value || document.hidden) {
     return;
   }
   const delay = snapshot.value ? getVpnPollDelay(snapshot.value.state) : 5000;
@@ -138,22 +179,26 @@ function schedulePoll(): void {
 }
 
 async function fetchState(manual = false): Promise<void> {
-  if (needsToken.value) {
+  if (disposed || needsToken.value) {
     return;
   }
+  // 取消上一轮未完成的请求，避免慢请求叠加排队
+  activeFetchController?.abort();
+  const controller = new AbortController();
+  activeFetchController = controller;
   const seq = ++fetchSeq;
   if (manual) {
     loading.value = true;
   }
   try {
-    const next = await getVpnAdminSnapshot();
-    if (seq !== fetchSeq) {
+    const next = await getVpnAdminSnapshot(controller.signal);
+    if (disposed || seq !== fetchSeq) {
       return;
     }
     applySnapshot(next);
     errorMessage.value = '';
   } catch (error) {
-    if (seq !== fetchSeq) {
+    if (disposed || seq !== fetchSeq || controller.signal.aborted) {
       return;
     }
     if (handleAuthFailure(error)) {
@@ -161,7 +206,10 @@ async function fetchState(manual = false): Promise<void> {
     }
     errorMessage.value = getErrorMessage(error, '获取 VPN 状态失败');
   } finally {
-    if (seq === fetchSeq) {
+    if (activeFetchController === controller) {
+      activeFetchController = null;
+    }
+    if (!disposed && seq === fetchSeq) {
       loading.value = false;
       schedulePoll();
     }
@@ -222,6 +270,11 @@ async function handleSubmitSms(): Promise<void> {
       smsError.value = result.message ?? '验证码校验未通过，请重试';
     }
     await fetchState();
+    window.setTimeout(() => {
+      if (!disposed) {
+        void fetchState();
+      }
+    }, 1500);
   } catch (error) {
     if (!handleAuthFailure(error)) {
       smsError.value = getErrorMessage(error, '提交验证码失败');
@@ -260,6 +313,14 @@ function handleVisibilityChange(): void {
 }
 
 onMounted(() => {
+  disposed = false;
+  originalTitle = document.title;
+  document.title = 'VPN 登录控制台 - 云上工时';
+  robotsMetaEl = document.createElement('meta');
+  robotsMetaEl.name = 'robots';
+  robotsMetaEl.content = 'noindex,nofollow';
+  document.head.appendChild(robotsMetaEl);
+
   document.addEventListener('visibilitychange', handleVisibilityChange);
   clockTimer = window.setInterval(() => {
     now.value = Date.now();
@@ -270,11 +331,22 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  disposed = true;
+  fetchSeq += 1;
+  activeFetchController?.abort();
+  activeFetchController = null;
   document.removeEventListener('visibilitychange', handleVisibilityChange);
   clearPollTimer();
   if (clockTimer !== null) {
     window.clearInterval(clockTimer);
     clockTimer = null;
+  }
+  if (robotsMetaEl) {
+    robotsMetaEl.remove();
+    robotsMetaEl = null;
+  }
+  if (originalTitle) {
+    document.title = originalTitle;
   }
 });
 </script>
@@ -362,11 +434,17 @@ onUnmounted(() => {
                 手机端确认后输入短信验证码即可完成登录，登录态持久化在服务器卷中
               </p>
               <span
-                v-if="state === 'qr_waiting' && qrRemaining"
+                v-if="state === 'qr_waiting' && qrExpiredByCountdown"
+                class="vpn-chip is-warn"
+              >
+                倒计时已结束，如扫码失败请点刷新
+              </span>
+              <span
+                v-else-if="state === 'qr_waiting' && qrRemaining"
                 class="vpn-chip"
                 :class="{ 'is-warn': qrExpiringSoon }"
               >
-                有效期剩余 {{ qrRemaining }}
+                预计有效期剩余 {{ qrRemaining }}
               </span>
               <div class="vpn-actions">
                 <button
@@ -388,6 +466,9 @@ onUnmounted(() => {
             <div class="vpn-sms__head">
               <p class="vpn-lead">输入短信验证码</p>
               <span class="vpn-badge is-info">待验证</span>
+              <span v-if="smsTimeoutRemaining" class="vpn-chip" title="超过该时长未提交将触发短信超时提醒">
+                超时提醒倒计时 {{ smsTimeoutRemaining }}
+              </span>
             </div>
             <p class="vpn-muted">
               钉钉扫码已确认，门户已向绑定手机发送验证码，请尽快提交，超时需重新扫码。
@@ -428,6 +509,9 @@ onUnmounted(() => {
           <div v-else-if="state === 'session_expired'" class="vpn-state vpn-state--danger">
             <p class="vpn-state__title">VPN 会话已失效</p>
             <p class="vpn-muted">工时接口连续探测失败，请重新扫码登录；失效时会按配置发送邮件提醒。</p>
+            <p v-if="sessionExpiredAlertText" class="vpn-muted vpn-muted--small">
+              上次失效告警邮件发出：{{ sessionExpiredAlertText }}
+            </p>
             <div class="vpn-actions">
               <button
                 class="vpn-btn vpn-btn--primary"
@@ -464,7 +548,7 @@ onUnmounted(() => {
             <p>本机执行 SSH 隧道，再用 VNC 客户端连接 127.0.0.1:5901：</p>
             <code>ssh -L 5901:127.0.0.1:5901 &lt;user&gt;@&lt;server&gt;</code>
             <code>open vnc://127.0.0.1:5901</code>
-            <p>VNC 密码见服务器 docker/.env 中的 ATRUST_VNC 配置。</p>
+            <p>VNC 密码见服务器 docker/.env 中的 ATRUST_VNC_PASSWORD 配置。</p>
           </div>
 
           <div class="vpn-metrics">

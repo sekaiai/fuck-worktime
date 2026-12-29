@@ -1,4 +1,4 @@
-import { apiRequest, createTimeoutSignal, unwrapApiData } from './request';
+import { apiRequest, unwrapApiData } from './request';
 
 export type VpnAdminState =
   | 'qr_waiting'
@@ -29,6 +29,8 @@ export interface VpnAdminSnapshot extends VpnAdminStatus {
   qrImage: string | null;
   qrVersion: string | null;
   qrExpiresAt: string | null;
+  smsExpiresAt: string | null;
+  sessionExpiredAlertAt: string | null;
   smsAttemptsLeft: number | null;
   message: string | null;
   events: VpnAdminEvent[];
@@ -74,42 +76,53 @@ export function clearVpnAdminToken(): void {
 async function adminRequest<T>(
   path: string,
   init: RequestInit = {},
-  timeoutMs = 8000,
+  timeoutMs = 15000,
 ): Promise<T> {
   const headers = new Headers(init.headers);
   const token = getVpnAdminToken();
   if (token) {
     headers.set('X-VPN-Admin-Token', token);
   }
-  const { signal, cleanup } = createTimeoutSignal(init, timeoutMs);
+  // 同时支持外部 signal（离开页面主动取消）与超时控制
+  const controller = new AbortController();
+  const onExternalAbort = (): void => controller.abort();
+  if (init.signal) {
+    if (init.signal.aborted) {
+      controller.abort();
+    } else {
+      init.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await apiRequest<T>(`/vpn-admin${path}`, {
       ...init,
       headers,
-      signal,
+      signal: controller.signal,
     });
     return unwrapApiData<T>(response);
   } finally {
-    cleanup();
+    clearTimeout(timer);
+    init.signal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
-export function getVpnAdminSnapshot(): Promise<VpnAdminSnapshot> {
-  return adminRequest<VpnAdminSnapshot>('/state', {}, 8000);
+export function getVpnAdminSnapshot(signal?: AbortSignal): Promise<VpnAdminSnapshot> {
+  return adminRequest<VpnAdminSnapshot>('/state', signal ? { signal } : {}, 15000);
 }
 
 export function refreshVpnAdminQr(): Promise<{ state: VpnAdminState }> {
-  return adminRequest<{ state: VpnAdminState }>('/qr/refresh', { method: 'POST' }, 15000);
+  return adminRequest<{ state: VpnAdminState }>('/qr/refresh', { method: 'POST' }, 30000);
 }
 
 export function submitVpnAdminSms(code: string): Promise<VpnSmsSubmitResult> {
   return adminRequest<VpnSmsSubmitResult>(
     '/sms',
     { method: 'POST', body: JSON.stringify({ code }) },
-    20000,
+    25000,
   );
 }
 
 export function sendVpnAdminTestMail(): Promise<VpnTestMailResult> {
-  return adminRequest<VpnTestMailResult>('/test-mail', { method: 'POST' }, 15000);
+  return adminRequest<VpnTestMailResult>('/test-mail', { method: 'POST' }, 60000);
 }
