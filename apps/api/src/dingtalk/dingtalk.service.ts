@@ -34,11 +34,12 @@ interface QrcodeResponseWaiter {
   dispose: () => void;
 }
 
+export class UserSessionValidationError extends Error {}
+
 @Injectable()
 export class DingtalkService {
   private readonly logger = new Logger(DingtalkService.name);
   private readonly sessions = new Map<string, LoginSession>();
-  private readonly refreshPromises = new Map<string, Promise<UserInfoData>>();
   private readonly tokenRefreshPromises = new Map<string, Promise<string | null>>();
   private readonly userInfoCache = new Map<string, { data: UserInfoData; at: number }>();
   private qrcodeInitializations = 0;
@@ -464,7 +465,7 @@ export class DingtalkService {
       return null;
     }
 
-    const info = await this.resolveUserInfo(record, true);
+    const info = await this.resolveUserInfo(record);
     this.writeUserInfoCache(info);
     return info;
   }
@@ -521,22 +522,17 @@ export class DingtalkService {
     return (phone ?? '').replace(/[^\d]/g, '');
   }
 
-  private async resolveUserInfo(record: DingtalkUserRecord, forceRemoteFetch = false): Promise<UserInfoData> {
-    if (!forceRemoteFetch) {
-      const inFlight = this.refreshPromises.get(record.userId);
-      if (record.status === 'refreshing' && inFlight) {
-        return inFlight;
-      }
-    }
-
-    // 每次 /api/dingtalk/user 请求都先使用当前 token 从 gzbdgc 获取最新用户信息。
-    // 只有上游获取失败后，才进入已有的 Cookie 自动恢复流程。
+  private async resolveUserInfo(record: DingtalkUserRecord): Promise<UserInfoData> {
+    // Web 恢复只验证已有 token。Cookie 重登由定时任务/显式恢复流程负责，避免本接口长时间阻塞。
     const latestUserInfo = await this.tryFetchLatestUserInfo(record);
     if (latestUserInfo) {
       return latestUserInfo;
     }
 
-    return this.refreshUserInfo(record);
+    if (!record.token.trim()) {
+      return this.expireUserInfo(record);
+    }
+    throw new UserSessionValidationError('工时系统暂时无法验证用户登录状态。');
   }
 
   private async tryFetchLatestUserInfo(record: DingtalkUserRecord): Promise<UserInfoData | null> {
@@ -558,75 +554,47 @@ export class DingtalkService {
       await this.dingtalkStore.upsertUser(nextRecord);
       return this.toUserInfo(nextRecord);
     } catch (error) {
+      if (this.isSessionAuthFailure(error)) {
+        return this.expireUserInfo(record);
+      }
       this.logger.warn(
-        `解析用户信息失败：获取用户资料失败，userId=${record.userId}，错误=${error instanceof Error ? error.message : error}`,
+        `用户信息校验暂时失败：userId=${record.userId}，错误=${error instanceof Error ? error.message : error}`,
       );
       return null;
     }
   }
 
-  private async refreshUserInfo(record: DingtalkUserRecord): Promise<UserInfoData> {
-    const inFlight = this.refreshPromises.get(record.userId);
-    if (inFlight) {
-      return inFlight;
+  private isSessionAuthFailure(error: unknown): boolean {
+    if (error && typeof error === 'object') {
+      const status = Reflect.get(error, 'statusCode');
+      if (status === 401 || status === 403) {
+        return true;
+      }
+      const data = Reflect.get(error, 'responseData');
+      if (data && typeof data === 'object') {
+        const code = Reflect.get(data, 'code');
+        if (code === 401 || code === 403) {
+          return true;
+        }
+      }
     }
-
-    const refreshPromise = this.doRefreshUserInfo(record).finally(() => {
-      this.refreshPromises.delete(record.userId);
-    });
-
-    this.refreshPromises.set(record.userId, refreshPromise);
-    return refreshPromise;
+    const message = error instanceof Error ? error.message : String(error);
+    return /认证失败|登录.*(失效|过期)|会话.*(失效|过期)|令牌.*(失效|过期)|\b401\b/.test(message);
   }
 
-  private async doRefreshUserInfo(record: DingtalkUserRecord): Promise<UserInfoData> {
-    const refreshingRecord = await this.dingtalkStore.updateUserStatusIfTokenMatches(
+  private async expireUserInfo(record: DingtalkUserRecord): Promise<UserInfoData> {
+    const currentRecord = await this.dingtalkStore.updateUserStatusIfTokenMatches(
       record.userId,
       record.token,
-      'refreshing',
+      'expired',
     );
-    if (!refreshingRecord) {
-      const currentRecord = await this.dingtalkStore.getUser(record.userId);
-      return this.toUserInfo(currentRecord ?? {
-        ...record,
-        status: 'expired' satisfies DingtalkLoginStatus,
-      });
-    }
-
-    const refreshedToken = await this.refreshUserToken(record.userId);
-    if (!refreshedToken) {
-      return this.fallbackToCachedSession(record);
-    }
-
-    const refreshedRecord = await this.dingtalkStore.getUser(record.userId);
-    if (!refreshedRecord) {
-      return this.toUserInfo({
-        ...refreshingRecord,
-        token: refreshedToken,
-        status: 'expired',
-      });
-    }
-
-    const latestUserInfo = await this.tryFetchLatestUserInfo(refreshedRecord);
-    if (latestUserInfo) {
-      return latestUserInfo;
-    }
-
-    return this.fallbackToCachedSession(refreshedRecord);
-  }
-
-  private async fallbackToCachedSession(candidate: DingtalkUserRecord): Promise<UserInfoData> {
-    if (!candidate.token.trim()) {
-      const expiredRecord =
-        (await this.dingtalkStore.updateUserStatusIfTokenMatches(candidate.userId, candidate.token, 'expired')) ??
-        (await this.dingtalkStore.getUser(candidate.userId));
-      return this.toUserInfo(expiredRecord ?? { ...candidate, status: 'expired' satisfies DingtalkLoginStatus });
-    }
-
-    const restored =
-      (await this.dingtalkStore.updateUserStatusIfTokenMatches(candidate.userId, candidate.token, 'logged_in')) ??
-      (await this.dingtalkStore.getUser(candidate.userId));
-    return this.toUserInfo(restored ?? { ...candidate, status: 'logged_in' satisfies DingtalkLoginStatus });
+    return this.toUserInfo(
+      currentRecord ??
+        (await this.dingtalkStore.getUser(record.userId)) ?? {
+          ...record,
+          status: 'expired' satisfies DingtalkLoginStatus,
+        },
+    );
   }
 
   private toUserInfo(record: DingtalkUserRecord): UserInfoData {

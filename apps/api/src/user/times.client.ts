@@ -53,7 +53,11 @@ export class TimesClient {
       const responseRecord = this.asRecord(response.data);
       if (typeof responseRecord?.code === 'number' && ![0, 200].includes(responseRecord.code)) {
         const message = this.getResponseMessage(responseRecord) ?? `获取用户信息失败（code=${responseRecord.code}）`;
-        throw new TimesClientError(message, response.status, response.data);
+        throw new TimesClientError(
+          message,
+          responseRecord.code === 401 || responseRecord.code === 403 ? responseRecord.code : response.status,
+          response.data,
+        );
       }
 
       return response.data;

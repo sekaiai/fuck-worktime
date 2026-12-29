@@ -1,7 +1,7 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Query, ServiceUnavailableException } from '@nestjs/common';
 
 import { GetUserQueryDto } from './dto/user-info.dto';
-import { DingtalkService } from './dingtalk.service';
+import { DingtalkService, UserSessionValidationError } from './dingtalk.service';
 import { getChineseErrorMessage } from '../common/response-message';
 
 @Controller('dingtalk')
@@ -48,6 +48,9 @@ export class DingtalkController {
       }
       return { code: 200, msg: '操作成功', data: result };
     } catch (error) {
+      if (error instanceof UserSessionValidationError) {
+        throw new ServiceUnavailableException(error.message);
+      }
       return {
         code: 500,
         msg: getChineseErrorMessage(error, '获取用户信息失败'),

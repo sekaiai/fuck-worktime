@@ -66,7 +66,7 @@ test('getUserInfo 将 HTTP 200 + 业务 code 401 作为失败并保留上游响�
     (error) => {
       assert.equal(error instanceof clientModule.TimesClientError, true);
       assert.equal(error.message, responseData.msg);
-      assert.equal(error.statusCode, 200);
+      assert.equal(error.statusCode, 401);
       assert.deepEqual(error.responseData, responseData);
       return true;
     },

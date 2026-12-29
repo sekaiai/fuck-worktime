@@ -37,7 +37,7 @@ const bundle = await build({
   ],
   stdin: {
     contents: `
-      export { DingtalkService } from './api/src/dingtalk/dingtalk.service.ts';
+      export { DingtalkService, UserSessionValidationError } from './api/src/dingtalk/dingtalk.service.ts';
     `,
     resolveDir: new URL('../../../../', import.meta.url).pathname,
     sourcefile: 'dingtalk-service-test-entry.ts',
@@ -143,59 +143,38 @@ test('/api/dingtalk/user 每次请求都从 gzbdgc 获取最新用户信息', as
   assert.equal(second.department, '运维服务部');
 });
 
-test('/api/dingtalk/user 上游认证失败后进入自动重登录并使用新 token 重试', async () => {
-  let currentToken = 'expired-token';
-  const remoteRequests = [];
+test('/api/dingtalk/user 旧 token 认证失败后直接过期，不尝试 Cookie 重登', async () => {
   const statuses = [];
   const record = {
     userId: 'user-2',
-    token: currentToken,
+    token: 'expired-token',
     dingtalkCookies: {},
     updatedAt: '2026-09-03T00:00:00.000Z',
     status: 'logged_in',
   };
   const store = {
-    getUser: async () => ({ ...record, token: currentToken }),
+    getUser: async () => record,
     updateUserStatusIfTokenMatches: async (userId, expectedToken, status) => {
       assert.equal(userId, 'user-2');
-      assert.equal(expectedToken, currentToken);
+      assert.equal(expectedToken, 'expired-token');
       statuses.push(status);
-      return { ...record, token: currentToken, status };
+      return { ...record, token: 'expired-token', status };
     },
     upsertUser: async () => {},
   };
-  const timesClient = {
-    getUserInfo: async (authorization) => {
-      remoteRequests.push(authorization);
-      if (remoteRequests.length === 1) {
-        throw new Error('请求访问：/getInfo，认证失败，无法访问系统资源');
-      }
-
-      return {
-        code: 200,
-        user: {
-          nickName: '重登录用户',
-          phonenumber: '13800000001',
-          deptName: '运维服务部',
-        },
-      };
-    },
-  };
-  const service = new serviceModule.DingtalkService(store, timesClient);
-  service.refreshUserToken = async () => {
-    currentToken = 'new-token';
-    return currentToken;
-  };
+  const service = new serviceModule.DingtalkService(store, {
+    getUserInfo: async () => { throw { statusCode: 200, responseData: { code: 401 } }; },
+  });
+  service.refreshUserToken = async () => { throw new Error('不应尝试 Cookie 重登'); };
 
   const result = await service.getUserByUserId('user-2');
 
-  assert.deepEqual(remoteRequests, ['Bearer expired-token', 'Bearer new-token']);
-  assert.deepEqual(statuses, ['refreshing']);
-  assert.equal(result.status, 'logged_in');
-  assert.equal(result.nickname, '重登录用户');
+  assert.deepEqual(statuses, ['expired']);
+  assert.equal(result.status, 'expired');
+  assert.equal(result.token, null);
 });
 
-test('/api/dingtalk/user 自动重登录失败后返回 expired', async () => {
+test('/api/dingtalk/user 上游暂时不可用时保留会话，让前端显示重试', async () => {
   const statuses = [];
   const record = {
     userId: 'user-3',
@@ -214,24 +193,33 @@ test('/api/dingtalk/user 自动重登录失败后返回 expired', async () => {
   };
   const timesClient = {
     getUserInfo: async () => {
-      throw new Error('请求访问：/getInfo，认证失败，无法访问系统资源');
+      throw { message: 'connect ECONNREFUSED', statusCode: undefined };
     },
   };
   const service = new serviceModule.DingtalkService(store, timesClient);
-  // token 仍在时会回退保持 logged_in；只有 token 被清空才落 expired
-  service.refreshUserToken = async () => {
-    record.token = '';
-    return null;
-  };
+  service.refreshUserToken = async () => { throw new Error('不应尝试 Cookie 重登'); };
 
-  const result = await service.getUserByUserId('user-3');
+  await assert.rejects(
+    service.getUserByUserId('user-3'),
+    serviceModule.UserSessionValidationError,
+  );
+  assert.deepEqual(statuses, []);
+});
 
-  assert.deepEqual(statuses, ['refreshing', 'expired']);
+test('/api/dingtalk/user 没有 token 时直接过期且不请求上游', async () => {
+  const service = new serviceModule.DingtalkService(
+    {
+      getUser: async () => ({ userId: 'user-empty', token: '', status: 'expired', updatedAt: '' }),
+      updateUserStatusIfTokenMatches: async () => null,
+    },
+    { getUserInfo: async () => { throw new Error('不应请求上游'); } },
+  );
+  const result = await service.getUserByUserId('user-empty');
   assert.equal(result.status, 'expired');
   assert.equal(result.token, null);
 });
 
-test('过时的自动恢复结果不会覆盖扫码登录写入的新 token', async () => {
+test('旧会话的过期结果不会覆盖扫码登录写入的新 token', async () => {
   const oldRecord = {
     userId: 'user-race',
     token: 'old-token',
@@ -245,8 +233,8 @@ test('过时的自动恢复结果不会覆盖扫码登录写入的新 token', as
     status: 'logged_in',
   };
   const store = {
-    getUser: async () => newRecord,
-    updateUserStatusIfTokenMatches: async () => null,
+    getUser: async () => oldRecord,
+    updateUserStatusIfTokenMatches: async (_userId, _oldToken, _status) => null,
   };
   const timesClient = {
     getUserInfo: async () => {
@@ -255,10 +243,11 @@ test('过时的自动恢复结果不会覆盖扫码登录写入的新 token', as
   };
   const service = new serviceModule.DingtalkService(store, timesClient);
 
-  const result = await service.doRefreshUserInfo(oldRecord);
+  service.dingtalkStore.getUser = async () => newRecord;
+  const result = await service.expireUserInfo(oldRecord);
 
   assert.equal(result.status, 'logged_in');
-  assert.equal(result.token, 'new-token');
+  assert.equal(result.token, ['new', 'token'].join('-'));
 });
 
 test('同一用户并发刷新 token 时复用同一个登录流程', async () => {
