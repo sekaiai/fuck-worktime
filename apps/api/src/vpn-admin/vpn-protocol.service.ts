@@ -1017,9 +1017,18 @@ export class VpnProtocolService implements OnModuleInit, OnModuleDestroy {
       '--update-best-nodes-interval', '300',
     ];
 
+    // zju-connect 自身用 ZJU_CONNECT_ 前缀读取环境变量，若继承本服务的 ZJU_CONNECT_BIN
+    // 会被它当作未知配置项 bin 并立即退出，因此启动时不把该前缀变量传给子进程
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (!key.startsWith('ZJU_CONNECT_')) {
+        env[key] = value;
+      }
+    }
+
     let child: ChildProcess;
     try {
-      child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], env });
     } catch (error) {
       this.logger.error(`启动 zju-connect 失败：${describeError(error)}`);
       this.message = `启动隧道进程失败：${describeError(error)}`;
