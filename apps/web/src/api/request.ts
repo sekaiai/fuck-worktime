@@ -24,6 +24,7 @@ export function getErrorMessage(error: unknown, fallback: string): string {
 const API_BASE = '/api';
 let authToken = '';
 let authGate: Promise<unknown> | null = null;
+let tokenExpiredHandler: (() => void) | null = null;
 
 /**
  * 默认请求超时 15 秒，避免 gzdata 慢响应或网络挂起导致 authGate 后所有请求无限等待。
@@ -45,6 +46,10 @@ export function clearAuthToken(): void {
 
 export function setAuthRequestGate(promise: Promise<unknown> | null): void {
   authGate = promise;
+}
+
+export function setTokenExpiredHandler(handler: (() => void) | null): void {
+  tokenExpiredHandler = handler;
 }
 
 function shouldBypassAuthGate(path: string): boolean {
@@ -147,6 +152,7 @@ export async function apiRequest<T>(
 
   const payload = await parseResponse<ApiEnvelope<T> | { message?: string }>(response);
   if (response.status === 401) {
+    tokenExpiredHandler?.();
     throw new ApiError('登录已失效，请重新登录', 401, 'TOKEN_EXPIRED');
   }
 
@@ -161,6 +167,7 @@ export async function apiRequest<T>(
   }
 
   if ('code' in payload && payload.code === 401) {
+    tokenExpiredHandler?.();
     throw new ApiError(payload.msg || '登录已失效，请重新登录', 401, 'TOKEN_EXPIRED');
   }
 

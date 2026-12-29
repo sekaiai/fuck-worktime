@@ -46,13 +46,13 @@ export async function pollStatus(taskId: string): Promise<LoginStatusResult> {
   return response.data;
 }
 
-// 登录/恢复流程覆盖后端最坏路径：getInfo 8s + Cookie 重登 55s + getInfo 8s ≈ 71s
 const LOGIN_FLOW_TIMEOUT_MS = 90_000;
+const USER_VALIDATION_TIMEOUT_MS = 15_000;
 
 export async function getUserByUserId(userId: string) {
   return apiRequest<UserByUserIdResult | null>(
     `/dingtalk/user?userId=${encodeURIComponent(userId)}`,
-    { signal: timeoutSignal(LOGIN_FLOW_TIMEOUT_MS) },
+    { signal: timeoutSignal(USER_VALIDATION_TIMEOUT_MS) },
   );
 }
 

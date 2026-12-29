@@ -9,7 +9,7 @@ import {
   type UserByUserIdResult,
   type UserLoginStatus,
 } from '../api/dingtalk-client';
-import { clearAuthToken, setAuthRequestGate, setAuthToken } from '../api/request';
+import { ApiError, clearAuthToken, setAuthRequestGate, setAuthToken, setTokenExpiredHandler } from '../api/request';
 import type { UserInfo } from '../types/user';
 import { clearSessionCache, getLocalStorage, removeLocalStorage, setLocalStorage } from '../utils/cache';
 
@@ -26,7 +26,9 @@ export const useAuthStore = defineStore('auth', () => {
   const userInfo = shallowRef<UserInfo | null>(null);
   const isLoading = shallowRef(false);
   const isRestoring = shallowRef(false);
+  const restoreError = shallowRef('');
   let restorePromise: Promise<boolean> | null = null;
+  let requestVersion = 0;
 
   const isAuthenticated = computed(() => Boolean(userId.value && userInfo.value));
 
@@ -106,7 +108,12 @@ export const useAuthStore = defineStore('auth', () => {
       try {
         const response = await getUserByUserId(targetUserId);
         return finalizeHydration(response.data);
-      } catch {
+      } catch (error) {
+        if (error instanceof ApiError && error.code === 'TOKEN_EXPIRED') {
+          clearSession();
+          redirectToLogin('expired');
+          return { ok: false, status: 'expired', userId: targetUserId };
+        }
         return { ok: false, status: 'error', userId: targetUserId };
       }
     };
@@ -116,9 +123,8 @@ export const useAuthStore = defineStore('auth', () => {
       if (result.ok || result.status !== 'error') {
         return result;
       }
-      // 上游偶发抖动或后端 Cookie 重登较慢时会超时报错，等待后重试一次再判失败
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      return attemptOnce();
+      restoreError.value = '暂时无法连接服务，请稍后重试。';
+      return result;
     });
   }
 
@@ -159,18 +165,34 @@ export const useAuthStore = defineStore('auth', () => {
     isRestoring.value = true;
     restorePromise = (async () => {
       if (!userId.value) {
+        clearSession();
         redirectToLogin('required');
         return false;
       }
 
+      const version = ++requestVersion;
+      restoreError.value = '';
       const result = await hydrateUser(userId.value);
+      if (version !== requestVersion) {
+        return false;
+      }
       if (result.ok) {
         return true;
       }
 
-      if (result.status === 'expired' || result.status === 'refreshing') {
-        clearRuntimeSession();
+      if (result.status === 'expired') {
+        clearSession();
         redirectToLogin('expired');
+        return false;
+      }
+
+      if (result.status === 'refreshing') {
+        clearSession();
+        redirectToLogin('expired');
+        return false;
+      }
+
+      if (result.status === 'error') {
         return false;
       }
 
@@ -199,6 +221,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function redirectToLogin(reason: 'required' | 'expired' = 'required'): void {
+    restoreError.value = '';
     void router.push({
       name: 'dingtalk-login',
       query: {
@@ -209,7 +232,8 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function handleTokenExpired(): void {
-    clearRuntimeSession();
+    requestVersion += 1;
+    clearSession();
     redirectToLogin('expired');
   }
 
@@ -223,6 +247,7 @@ export const useAuthStore = defineStore('auth', () => {
     userInfo,
     isLoading,
     isRestoring,
+    restoreError,
     isAuthenticated,
     hydrateUser,
     // 手机号登录已停用：函数体已注释

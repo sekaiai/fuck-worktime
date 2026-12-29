@@ -158,11 +158,15 @@ export const useHomeStore = defineStore('home', () => {
       return;
     }
 
-    await Promise.all([
+    const results = await Promise.allSettled([
       weekBoard.loadWeek(),
       autoFill.initialize(authStore.userId),
       projectCatalog.loadProjectsByUser(authStore.userId),
     ]);
+    if (results.some((result) => result.status === 'rejected')) {
+      showToast('部分数据暂时无法加载，请稍后重试。', 'error');
+      return;
+    }
 
     // 明细补齐映射必须在 initializeWeek 之前就绪，否则已填报行拿不到项目/类型
     await syncTimingForWeek();

@@ -6,11 +6,13 @@ import { useRoute } from 'vue-router';
 import AppToast from './components/common/AppToast.vue';
 import { useIsMobile } from './composables/useIsMobile';
 import { useAuthStore } from './stores/auth';
+import { setTokenExpiredHandler } from './api/request';
 
 const route = useRoute();
 const isMobile = useIsMobile();
 const authStore = useAuthStore();
-const { isRestoring, userInfo } = storeToRefs(authStore);
+const { isAuthenticated, isRestoring, restoreError, userInfo } = storeToRefs(authStore);
+setTokenExpiredHandler(() => authStore.handleTokenExpired());
 
 const shouldBlockView = computed(
   () => Boolean(route.meta.requiresAuth) && isRestoring.value && !userInfo.value,
@@ -37,7 +39,7 @@ watch(
 
     <RouterView v-slot="{ Component }">
       <Transition name="app-view" mode="out-in">
-        <component :is="Component" />
+        <component v-if="!route.meta.requiresAuth || isAuthenticated" :is="Component" />
       </Transition>
     </RouterView>
 
@@ -46,6 +48,18 @@ watch(
         <div class="app-shell__auth-card">
           <strong>登录中</strong>
           <p>正在同步用户资料，请稍候。</p>
+        </div>
+      </div>
+    </Transition>
+
+    <Transition name="auth-veil">
+      <div v-if="route.meta.requiresAuth && restoreError" class="app-shell__auth-veil">
+        <div class="app-shell__auth-card" role="alert">
+          <strong>暂时无法连接</strong>
+          <p>{{ restoreError }}</p>
+          <button class="app-shell__retry" type="button" @click="void authStore.restoreAuth()">
+            重试
+          </button>
         </div>
       </div>
     </Transition>
@@ -130,6 +144,17 @@ watch(
   margin: 0;
   color: var(--ink-soft);
   line-height: 1.6;
+}
+
+.app-shell__retry {
+  justify-self: start;
+  margin-top: 0.35rem;
+  padding: 0.55rem 1rem;
+  border: 0;
+  border-radius: 12px;
+  background: var(--color-primary);
+  color: #fff;
+  cursor: pointer;
 }
 
 .app-view-enter-active,
