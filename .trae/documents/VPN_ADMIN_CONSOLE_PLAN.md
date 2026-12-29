@@ -51,7 +51,7 @@
   - 日志轮换 `local` 10m × 3
 - `fuck-api` 增加 `TIMES_PROXY_URL=http://fuck-atrust:8888` 与 `depends_on: fuck-atrust`。
 - 移除过时的 `version: '3.7'`，`sysctl` 修正为 Compose 规范的 `sysctls`。
-- `docker/.env.example`：`ATRUST_VNC_<VNC 密码变量>=<强密码>`（模板值以 `docker/.env.example` 为准）；`.gitignore` 忽略 `/vpn/`、`docker/atrust-data/`、`docker/.env`。
+- `docker/.env.example`：`ATRUST_VNC_PASSWORD=<强密码>`（模板值以 `docker/.env.example` 为准）；`.gitignore` 忽略 `/vpn/`、`docker/atrust-data/`、`docker/.env`。
 
 ### 2.3 本地实测结果
 
