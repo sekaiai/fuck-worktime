@@ -91,7 +91,9 @@ pnpm build:web
 ./scripts/build-zju-connect.sh   # 产出 apps/api/bin/linux-amd64/zju-connect（服务器用，需 Go 1.25+）
 ```
 
-- `zju-connect` 二进制不入 Git 仓库（`apps/api/bin/` 已 gitignore），需与服务器架构一致（脚本默认 `linux-amd64` 静态编译）
+- **在开发机（本机）交叉编译即可，服务器不需要装 Go，也不需要上传源码或整个项目**：脚本产出的是 `ELF 64-bit x86-64, statically linked` 静态二进制，不依赖服务器 glibc 版本，只需把这一个文件上传到 `apps/api/bin/zju-connect` 并 `chmod +x`
+- 「与服务器一致」只要求 **OS/CPU 架构**一致：脚本固定产出 `linux/amd64`，服务器 `uname -m` 为 `x86_64` 时直接可用；若为 `aarch64`（ARM），需把脚本里的 `build_one linux amd64` 改为 `build_one linux arm64`
+- `apps/api/bin/zju-connect` 是本机平台（macOS）那份，仅本地开发用，不要上传到服务器
 - 已有服务器环境可跳过构建，直接复用上次上传的二进制（升级 `zju-connect` 版本时才需要重新编译）
 
 ### 2. 上传运行时布局

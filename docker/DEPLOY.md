@@ -64,17 +64,17 @@ docker compose up -d
 
 ### 1. 构建并上传 zju-connect 二进制
 
-`zju-connect` 为开源纯协议客户端（固定版本 `v1.3.1`），二进制不入 Git 仓库。在有 Go 1.25+ 的开发机上执行：
+`zju-connect` 为开源纯协议客户端（固定版本 `v1.3.1`），二进制不入 Git 仓库。**在开发机交叉编译即可，服务器无需安装 Go，也无需上传源码或整个项目**——产物为 `ELF 64-bit x86-64, statically linked` 静态二进制，不依赖宿主机 glibc 版本；只要服务器 `uname -m` 为 `x86_64`（amd64）即可直接运行，`aarch64` 则需把脚本中的 `build_one linux amd64` 改为 `build_one linux arm64`。
 
 ```bash
-# 同时产出 Linux amd64（服务器用）和本机平台（本地开发用）两份二进制
+# 在开发机执行；同时产出 Linux amd64（服务器用）和本机平台（本地开发用）两份二进制
 ./scripts/build-zju-connect.sh
 
 # 若无法拉取 GitHub，可先在本地准备好 v1.3.1 源码目录后离线编译：
 ZJU_SRC_DIR=/path/to/zju-connect ./scripts/build-zju-connect.sh
 ```
 
-将产物上传到服务器并赋予可执行权限（容器内 `/app` 即宿主机 `/home/fuck-working/apps/api`）：
+只需上传 `apps/api/bin/linux-amd64/zju-connect` **这一个文件**（`apps/api/bin/zju-connect` 是本机 macOS 那份，不要上传），并赋予可执行权限（容器内 `/app` 即宿主机 `/home/fuck-working/apps/api`）：
 
 ```bash
 scp apps/api/bin/linux-amd64/zju-connect <user>@<server>:/tmp/zju-connect
