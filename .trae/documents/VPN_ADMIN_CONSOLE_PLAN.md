@@ -293,13 +293,12 @@ interface VpnAdminSnapshot {
 
 | 变量 | 说明 |
 | --- | --- |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` | SMTP 服务器配置（如 `smtp.exmail.qq.com` / 465 / true） |
-| `SMTP_USER` / `SMTP_PASS` | 发信账号与授权码 |
-| `MAIL_FROM` | 发件人（如 `云上工时告警 <noreply@example.com>`） |
-| `MAIL_TO` | 收件人（可逗号分隔） |
+| `MAIL_USER` | 发信账号，默认 `am@logacg.com`；收件人默认同此账号 |
+| `MAIL_PASS` | QQ 邮箱授权码（留空则禁用邮件） |
+| （内置默认） | SMTP 固定 `smtp.qq.com:587`、`secure=false`，无需配置 |
 | `VPN_ALERT_COOLDOWN_HOURS` | 持续失效时重复提醒间隔，默认 6 |
 
-- 凭据不入库、不进日志；启动时若 `MAIL_TO`/`SMTP_*` 缺失则邮件功能禁用并打印告警，不影响探针。
+- 凭据不入库、不进日志；未配置 `MAIL_PASS` 时邮件功能禁用并打印告警，不影响探针。
 - 提供 `POST /api/vpn-admin/test-mail` 做配置自检（管理员 token）。
 
 ### 6.2 触发事件与去重
@@ -335,7 +334,7 @@ interface VpnAdminSnapshot {
   - `VPN_ADMIN_TOKEN=<强随机串>`
   - `VPN_PROBE_URL=https://times.gzbdgc.com.cn:8099/`
   - `VPN_PROBE_PROXY=http://fuck-atrust:8888`
-  - `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` / `MAIL_FROM` / `MAIL_TO` / `VPN_ALERT_COOLDOWN_HOURS`
+  - `MAIL_USER` / `MAIL_PASS` / `VPN_ALERT_COOLDOWN_HOURS`
 - `docker/.env.example` 增加上述变量模板（除既有 `ATRUST_VNC_PASSWORD` 外）；`docker/.env` 不提交。
 - 可调：`ATRUST_OPTS` 的 `--login_timeout` 加大（如 86400）避免 kenvix 脚本中途重刷门户。
 
@@ -378,7 +377,7 @@ location /api/vpn-admin/ { auth_basic "vpn-admin"; auth_basic_user_file /etc/ngi
 
 1. 服务器前置：`ls -l /dev/net/tun` 存在；`docker compose version` 可用；`curl -sk -o /dev/null -w '%{http_code}\n' https://117.187.5.139:44431/portal/` 返回 200；`docker compose config` 通过。
 2. 导入镜像（若尚未）：`xz -dc /tmp/image.tar.xz | docker load && docker tag kenvix/docker-atrust-autologin:amd64 kenvix/docker-atrust-autologin:latest`（离线包来源：ModelScope `kenvix/aTrustLoginRepo`，约 461MB）。
-3. 配置 `docker/.env`：`ATRUST_VNC_PASSWORD=<强密码>`，以及第 7 节的 `VPN_ADMIN_TOKEN`、SMTP 等。
+3. 配置 `docker/.env`：`ATRUST_VNC_PASSWORD=<强密码>`，以及第 7 节的 `VPN_ADMIN_TOKEN`、`MAIL_USER`/`MAIL_PASS` 等。
 4. 启动：`cd docker && docker compose up -d`（或先 `up -d fuck-atrust fuck-api`）。
 5. 首次登录（二选一）：
    - **网页控制台（P1/P2 完成后）**：访问 `https://<站点>/vpn-admin`，输入管理员 token → 页面显示二维码 → 钉钉扫码 → 页面出现验证码输入 → 输入短信验证码 → 状态变 `logged_in`；
@@ -424,7 +423,7 @@ docker compose logs fuck-api | grep 工时上游代理   # 工时上游代理：
 - 页面状态读取、二维码截取（clip 到二维码 iframe 区域）、刷新与短信提交流程按 3.5 节实现；登录失效后 `POST /qr/refresh` 先 `Page.navigate` 回门户登录页
 - 状态机：探针每 60s 经代理访问工时站点；连续失败 3 次判 `session_expired`；页面处于 `qr_waiting/sms_waiting/qr_expired` 时以页面状态为准；其余以探针结果为准
 - 告警：会话失效、二维码过期、短信验证超时（默认 10 分钟）、恢复通知；同类告警按 `VPN_ALERT_COOLDOWN_HOURS`（默认 6h）去重，持久化在 `apps/api/data/vpn-admin/status.json`
-- 邮件：`nodemailer`，环境变量 `SMTP_HOST/SMTP_PORT/SMTP_SECURE/SMTP_USER/SMTP_PASS/MAIL_FROM/MAIL_TO`；未配置时仅记录事件不报错
+- 邮件：`nodemailer`，仅需环境变量 `MAIL_USER`（默认 am@logacg.com）与 `MAIL_PASS`（QQ 授权码）；SMTP 内置默认 `smtp.qq.com:587/secure=false`，收件人=发信账号；未配置授权码时仅记录事件不报错
 - 前端：`apps/web/src/views/VpnAdminView.vue`、`apps/web/src/api/vpn-admin.ts`、`apps/web/src/utils/vpn-admin-status.ts`；路由 `/vpn-admin`（`requiresAuth: false`）；`request.ts` 的 `shouldBypassAuthGate` 放行 `/vpn-admin/`
 - 相对设计稿的调整：
   - 状态卡不展示「内网路由 38 条」（后端无法读取另一容器路由表），改为「连续失败次数 / 最近成功时间 / 探针延迟」；

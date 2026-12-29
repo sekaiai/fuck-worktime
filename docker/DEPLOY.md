@@ -136,9 +136,9 @@ docker compose logs fuck-api | grep 工时上游代理
 | --- | --- |
 | `VPN_ADMIN_TOKEN` | 管理台管理员口令（必填，强随机串） |
 | `VPN_CONSOLE_URL` | 管理台公网地址，用于邮件内直达链接，如 `https://ys.kun123.fun/vpn-admin` |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` | SMTP 服务（留空则禁用邮件，不影响探针与页面） |
-| `SMTP_USER` / `SMTP_PASS` | SMTP 账号与授权码 |
-| `MAIL_FROM` / `MAIL_TO` | 发件人与收件人（`MAIL_TO` 支持逗号分隔多个） |
+| `MAIL_USER` | 发信账号（默认 `am@logacg.com`），收件人也默认同此账号 |
+| `MAIL_PASS` | QQ 邮箱授权码；留空则禁用邮件，不影响探针与页面 |
+| （内置默认） | SMTP 固定为 `smtp.qq.com:587`、`secure=false`，无需配置 |
 | `VPN_ALERT_COOLDOWN_HOURS` | 同一告警重复发送冷却，默认 6 小时 |
 | `VPN_SMS_TIMEOUT_MINUTES` | 等待短信验证超时告警阈值，默认 10 分钟 |
 | `VPN_QR_TTL_SECONDS` | 二维码前端倒计时估算时长，默认 120 秒 |

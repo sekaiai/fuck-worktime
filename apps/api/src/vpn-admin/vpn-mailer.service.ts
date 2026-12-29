@@ -6,6 +6,12 @@ import type { VpnMailSendResult } from './vpn-admin.types';
 const SEND_ATTEMPTS = 2;
 const RETRY_DELAY_MS = 1500;
 
+// QQ 邮箱 SMTP 默认配置：仅发信账号（MAIL_USER）与授权码（MAIL_PASS）需要配置
+const SMTP_HOST = 'smtp.qq.com';
+const SMTP_PORT = 587;
+const SMTP_SECURE = false;
+const DEFAULT_MAIL_USER = 'am@logacg.com';
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -14,35 +20,34 @@ function sleep(ms: number): Promise<void> {
 export class VpnMailerService {
   private readonly logger = new Logger(VpnMailerService.name);
 
+  /** 发信账号，默认 am@logacg.com；收件人默认同为发信账号 */
+  get user(): string {
+    return (process.env.MAIL_USER ?? '').trim() || DEFAULT_MAIL_USER;
+  }
+
+  /** QQ 邮箱授权码（不是登录密码） */
+  get pass(): string {
+    return (process.env.MAIL_PASS ?? '').trim();
+  }
+
   get recipients(): string[] {
-    return (process.env.MAIL_TO ?? '')
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean);
+    return [this.user];
   }
 
   get primaryRecipient(): string | null {
-    return this.recipients[0] ?? null;
+    return this.user;
   }
 
   isConfigured(): boolean {
-    return Boolean(
-      (process.env.SMTP_HOST ?? '').trim() &&
-        (process.env.MAIL_FROM ?? '').trim() &&
-        this.recipients.length > 0,
-    );
+    return Boolean(this.user && this.pass);
   }
 
   private createTransport() {
-    const port = Number(process.env.SMTP_PORT ?? 465) || 465;
-    const secureRaw = (process.env.SMTP_SECURE ?? 'true').trim().toLowerCase();
-    const user = (process.env.SMTP_USER ?? '').trim();
-    const pass = process.env.SMTP_PASS ?? '';
     return nodemailer.createTransport({
-      host: (process.env.SMTP_HOST ?? '').trim(),
-      port,
-      secure: secureRaw !== 'false' && secureRaw !== '0',
-      auth: user ? { user, pass } : undefined,
+      host: SMTP_HOST,
+      port: SMTP_PORT,
+      secure: SMTP_SECURE,
+      auth: { user: this.user, pass: this.pass },
       connectionTimeout: 10000,
       greetingTimeout: 10000,
       socketTimeout: 15000,
@@ -51,14 +56,14 @@ export class VpnMailerService {
 
   async send(subject: string, text: string): Promise<VpnMailSendResult> {
     if (!this.isConfigured()) {
-      return { ok: false, message: '邮件未配置（缺少 SMTP_HOST / MAIL_FROM / MAIL_TO）' };
+      return { ok: false, message: '邮件未配置（请设置 MAIL_PASS 授权码）' };
     }
     const transporter = this.createTransport();
     let lastError = '';
     for (let attempt = 1; attempt <= SEND_ATTEMPTS; attempt += 1) {
       try {
         await transporter.sendMail({
-          from: (process.env.MAIL_FROM ?? '').trim(),
+          from: this.user,
           to: this.recipients,
           subject,
           text,

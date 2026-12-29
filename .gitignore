@@ -20,3 +20,6 @@ docker/atrust-data/
 
 # 部署环境变量
 docker/.env
+
+# 本地原生启动时的环境变量/.env
+/.env

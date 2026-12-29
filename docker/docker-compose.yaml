@@ -62,13 +62,9 @@ services:
       - VPN_ALERT_COOLDOWN_HOURS=${VPN_ALERT_COOLDOWN_HOURS:-6}
       - VPN_SMS_TIMEOUT_MINUTES=${VPN_SMS_TIMEOUT_MINUTES:-10}
       - VPN_QR_TTL_SECONDS=${VPN_QR_TTL_SECONDS:-120}
-      - SMTP_HOST=${SMTP_HOST:-}
-      - SMTP_PORT=${SMTP_PORT:-465}
-      - SMTP_SECURE=${SMTP_SECURE:-true}
-      - SMTP_USER=${SMTP_USER:-}
-      - SMTP_PASS=${SMTP_PASS:-}
-      - MAIL_FROM=${MAIL_FROM:-}
-      - MAIL_TO=${MAIL_TO:-}
+      # 邮件提醒只需发信账号与授权码；host/port/secure/收件人均使用内置默认值
+      - MAIL_USER=${MAIL_USER:-}
+      - MAIL_PASS=${MAIL_PASS:-}
     depends_on:
       - fuck-atrust
     ports:
