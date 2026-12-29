@@ -1,7 +1,8 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 
-import { VpnAdminStore } from './vpn-admin.store';
+import { isAdminTokenConfigured } from './admin-auth.guard';
+import { VpnAdminStore, DEFAULT_VPN_ADMIN_STATE } from './vpn-admin.store';
 import { VpnCdpService } from './vpn-cdp.service';
 import { VpnProbeService } from './vpn-probe.service';
 import { VpnMailerService } from './vpn-mailer.service';
@@ -11,6 +12,7 @@ import type {
   VpnAdminSnapshot,
   VpnAdminState,
   VpnAdminStatus,
+  VpnAlertKind,
   VpnMailSendResult,
   VpnSmsSubmitResponse,
 } from './vpn-admin.types';
@@ -18,7 +20,9 @@ import type {
 const FAILURE_THRESHOLD = 3;
 const MAX_EVENTS = 30;
 const QR_CAPTURE_CACHE_MS = 4000;
+const SNAPSHOT_MIN_INTERVAL_MS = 1500;
 const PERSIST_THROTTLE_MS = 30000;
+const ALERT_FAIL_RETRY_MS = 5 * 60_000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -53,9 +57,13 @@ function describeError(error: unknown): string {
 }
 
 @Injectable()
-export class VpnAdminService implements OnModuleInit {
+export class VpnAdminService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(VpnAdminService.name);
-  private state: VpnAdminPersistedState;
+  private state: VpnAdminPersistedState = {
+    ...DEFAULT_VPN_ADMIN_STATE,
+    alertCooldowns: {},
+    events: [],
+  };
   private hasPreviousState = false;
   private qrCache: {
     version: string;
@@ -64,28 +72,27 @@ export class VpnAdminService implements OnModuleInit {
     expiresAt: number;
   } | null = null;
   private actionMessage: string | null = null;
-  private lock: Promise<unknown> = Promise.resolve();
   private lastPersistedAt = 0;
+
+  /** 用户主动操作互斥锁（刷码、交短信） */
+  private actionLock: Promise<unknown> = Promise.resolve();
+  /** 状态刷新单飞去重：并发 /state 与 cron 共享同一次执行，不排队积压 */
+  private refreshInflight: Promise<void> | null = null;
+  private lastRefreshFinishedAt = 0;
+  /** 主动刷码/交短信时递增，防止在途的旧二维码截图回写到新流程 */
+  private actionEpoch = 0;
+
+  private readonly pendingAlerts = new Set<VpnAlertKind>();
+  private readonly alertRetryAfter: Partial<Record<VpnAlertKind, number>> = {};
+  private readonly disabledNoticeAt: Partial<Record<VpnAlertKind, number>> = {};
+  private readonly timers = new Set<NodeJS.Timeout>();
 
   constructor(
     private readonly store: VpnAdminStore,
     private readonly cdp: VpnCdpService,
     private readonly probe: VpnProbeService,
     private readonly mailer: VpnMailerService,
-  ) {
-    // 初始占位，onModuleInit 会用持久化文件或默认值覆盖
-    this.state = {
-      state: 'session_expired',
-      lastCheckAt: null,
-      lastSuccessAt: null,
-      probeLatencyMs: null,
-      consecutiveFailures: 0,
-      lastAlertKind: null,
-      lastAlertAt: null,
-      smsWaitingSince: null,
-      events: [],
-    };
-  }
+  ) {}
 
   async onModuleInit(): Promise<void> {
     const { state, existed } = await this.store.load();
@@ -97,9 +104,24 @@ export class VpnAdminService implements OnModuleInit {
     void this.tick();
   }
 
-  private withLock<T>(task: () => Promise<T>): Promise<T> {
-    const next = this.lock.then(task, task);
-    this.lock = next.then(
+  onModuleDestroy(): void {
+    for (const timer of this.timers) {
+      clearTimeout(timer);
+    }
+    this.timers.clear();
+  }
+
+  private later(ms: number, fn: () => void): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      fn();
+    }, ms);
+    this.timers.add(timer);
+  }
+
+  private withActionLock<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.actionLock.then(task, task);
+    this.actionLock = next.then(
       () => undefined,
       () => undefined,
     );
@@ -133,57 +155,63 @@ export class VpnAdminService implements OnModuleInit {
       lastSuccessAt: this.state.lastSuccessAt,
       probeLatencyMs: this.state.probeLatencyMs,
       consecutiveFailures: this.state.consecutiveFailures,
-      vpnAdminEnabled: this.cdp.isEnabled(),
+      vpnAdminEnabled: isAdminTokenConfigured() && this.cdp.isEnabled(),
     };
   }
 
   async getSnapshot(): Promise<VpnAdminSnapshot> {
-    await this.withLock(() => this.refreshInternal(false));
+    if (
+      !this.refreshInflight &&
+      Date.now() - this.lastRefreshFinishedAt >= SNAPSHOT_MIN_INTERVAL_MS
+    ) {
+      await this.refreshShared(false);
+    } else if (this.refreshInflight) {
+      await this.refreshInflight;
+    }
     return this.buildSnapshot();
   }
 
   async refreshQr(): Promise<VpnAdminState> {
-    return this.withLock(async () => {
+    return this.withActionLock(async () => {
+      this.actionEpoch += 1;
       this.actionMessage = null;
       this.qrCache = null;
       const page = await this.cdp.refreshQrPage();
       if (page.kind === 'unreachable') {
         this.pushEvent('error', `刷新二维码失败：${page.error ?? '浏览器不可达'}`);
       }
-      await this.refreshInternal(false);
+      await this.refreshShared(false);
       await this.persistIfNeeded(true);
       return this.state.state;
     });
   }
 
   async submitSms(code: string): Promise<VpnSmsSubmitResponse> {
-    return this.withLock(async () => {
+    return this.withActionLock(async () => {
+      this.actionEpoch += 1;
       this.actionMessage = null;
+      this.qrCache = null;
       const result = await this.cdp.submitSms(code);
-      this.pushEvent(
-        result.submitted ? 'info' : 'warn',
-        result.submitted ? '已提交短信验证码' : `提交验证码失败：${result.message ?? '未知原因'}`,
-      );
       if (result.submitted) {
-        // 验证码通过后页面会跳转，等待隧道建立（最长约 6 秒）
-        const deadline = Date.now() + 6000;
-        let probeOk = false;
-        while (Date.now() < deadline) {
-          const probe = await this.probe.check(true);
-          if (probe.ok) {
-            probeOk = true;
-            break;
-          }
-          await sleep(1000);
-        }
-        if (!probeOk) {
-          this.actionMessage = result.message;
-        }
+        this.pushEvent('info', result.message ?? '验证码已提交');
       } else {
-        this.actionMessage = result.message;
+        this.pushEvent('warn', `提交验证码未成功：${result.message ?? '未知原因'}`);
       }
-      await this.refreshInternal(false);
+      this.actionMessage = result.message;
+      await this.refreshShared(false);
       await this.persistIfNeeded(true);
+
+      if (result.submitted) {
+        // HTTP 立即返回，后台在 4s / 10s 再补一次真实探针与状态刷新，避免长时间占锁
+        for (const delayMs of [4000, 10000]) {
+          this.later(delayMs, () => {
+            void this.refreshShared(true).catch((error) =>
+              this.logger.warn(`短信提交后状态复查失败：${describeError(error)}`),
+            );
+          });
+        }
+      }
+
       return {
         state: this.state.state,
         smsAttemptsLeft: null,
@@ -200,16 +228,28 @@ export class VpnAdminService implements OnModuleInit {
     );
   }
 
-  @Cron('0 * * * * *')
+  @Cron('*/30 * * * * *')
   async tick(): Promise<void> {
     try {
-      await this.withLock(() => this.refreshInternal(false));
+      await this.refreshShared(false);
     } catch (error) {
       this.logger.warn(`VPN 状态刷新失败：${describeError(error)}`);
     }
   }
 
-  private async refreshInternal(forceProbe: boolean): Promise<void> {
+  private refreshShared(forceProbe: boolean): Promise<void> {
+    if (this.refreshInflight) {
+      return this.refreshInflight;
+    }
+    this.refreshInflight = this.runRefresh(forceProbe).finally(() => {
+      this.refreshInflight = null;
+      this.lastRefreshFinishedAt = Date.now();
+    });
+    return this.refreshInflight;
+  }
+
+  private async runRefresh(forceProbe: boolean): Promise<void> {
+    const epochAtStart = this.actionEpoch;
     const previousState = this.state.state;
     const hadPreviousState = this.hasPreviousState;
 
@@ -232,16 +272,17 @@ export class VpnAdminService implements OnModuleInit {
     }
 
     let nextState: VpnAdminState;
-    if (page.kind === 'qr_waiting' || page.kind === 'qr_expired' || page.kind === 'sms_waiting') {
-      nextState = page.kind;
+    if (page.kind === 'unreachable') {
+      nextState = 'browser_unavailable';
     } else if (probe.ok) {
+      // 隧道实测正常优先判 logged_in，避免残留旧登录页标签掩盖健康会话
       nextState = 'logged_in';
+    } else if (page.kind === 'qr_waiting' || page.kind === 'qr_expired' || page.kind === 'sms_waiting') {
+      nextState = page.kind;
     } else if (this.state.consecutiveFailures >= FAILURE_THRESHOLD) {
       nextState = 'session_expired';
     } else if (previousState === 'logged_in') {
       nextState = 'logged_in';
-    } else if (page.kind === 'unreachable') {
-      nextState = 'browser_unavailable';
     } else {
       nextState = 'session_expired';
     }
@@ -251,20 +292,26 @@ export class VpnAdminService implements OnModuleInit {
         !this.qrCache || now - this.qrCache.capturedAt >= QR_CAPTURE_CACHE_MS;
       if (needCapture) {
         const shot = await this.cdp.captureQr();
-        if (shot) {
-          if (!this.qrCache || this.qrCache.version !== shot.version) {
-            this.qrCache = {
-              version: shot.version,
-              image: shot.image,
-              capturedAt: now,
-              expiresAt: now + this.qrTtlMs,
-            };
+        // 若期间用户点了刷码/交短信，丢弃这次过期截图
+        if (epochAtStart === this.actionEpoch) {
+          if (shot) {
+            if (!this.qrCache || this.qrCache.version !== shot.version) {
+              this.qrCache = {
+                version: shot.version,
+                image: shot.image,
+                capturedAt: now,
+                expiresAt: now + this.qrTtlMs,
+              };
+            } else {
+              this.qrCache.capturedAt = now;
+            }
           } else {
-            this.qrCache.capturedAt = now;
+            // 截图失败不保留旧图，前端显示加载占位
+            this.qrCache = null;
           }
         }
       }
-    } else if (nextState === 'logged_in') {
+    } else {
       this.qrCache = null;
     }
 
@@ -288,10 +335,7 @@ export class VpnAdminService implements OnModuleInit {
     this.hasPreviousState = true;
 
     if (hadPreviousState) {
-      if (stateChanged) {
-        this.handleTransitionAlerts(previousState, nextState);
-      }
-      this.evaluatePersistentAlerts(nextState, now);
+      this.evaluateAlerts(previousState, nextState, stateChanged, now);
     }
 
     await this.persistIfNeeded(stateChanged || probeChanged);
@@ -300,7 +344,6 @@ export class VpnAdminService implements OnModuleInit {
   private levelForState(state: VpnAdminState): VpnAdminEventLevel {
     switch (state) {
       case 'logged_in':
-        return 'info';
       case 'qr_expired':
       case 'qr_waiting':
       case 'sms_waiting':
@@ -340,17 +383,26 @@ export class VpnAdminService implements OnModuleInit {
     }
   }
 
-  private handleTransitionAlerts(previousState: VpnAdminState, nextState: VpnAdminState): void {
+  private evaluateAlerts(
+    previousState: VpnAdminState,
+    nextState: VpnAdminState,
+    stateChanged: boolean,
+    now: number,
+  ): void {
     if (previousState === 'session_expired' && nextState === 'logged_in') {
-      this.dispatchAlert(
+      this.triggerAlert(
         'recovered',
         '[云上工时] VPN 已恢复',
         `时间：${formatMailTime()}\n事件：VPN 会话已恢复，工时站点探测通过\n延迟：${formatLatency(this.state.probeLatencyMs)}\n处理入口：${this.consoleUrl}`,
       );
-      return;
     }
-    if (nextState === 'session_expired') {
-      this.dispatchAlert(
+
+    if (
+      nextState === 'session_expired' &&
+      (stateChanged || this.state.consecutiveFailures >= FAILURE_THRESHOLD) &&
+      this.state.consecutiveFailures >= FAILURE_THRESHOLD
+    ) {
+      this.triggerAlert(
         'session_expired',
         '[云上工时] VPN 会话已失效，请重新登录',
         [
@@ -361,54 +413,30 @@ export class VpnAdminService implements OnModuleInit {
           `服务器验证：docker compose exec fuck-api sh -lc 'curl -sS -x http://fuck-atrust:8888 -o /dev/null -w "%{http_code}\\n" https://times.gzbdgc.com.cn:8099/'`,
         ].join('\n'),
       );
-      return;
     }
+
     if (nextState === 'qr_expired') {
-      this.dispatchAlert(
+      this.triggerAlert(
         'qr_expired',
         '[云上工时] VPN 登录二维码已失效',
         [
           `时间：${formatMailTime()}`,
-          '事件：VPN 扫码登录的二维码已过期，需要重新获取',
+          '事件：VPN 登录二维码已过期，需要重新获取',
           `处理入口：${this.consoleUrl}`,
           '处理方式：打开控制台点击「刷新二维码」，再用钉钉重新扫码',
         ].join('\n'),
       );
     }
-  }
 
-  private evaluatePersistentAlerts(nextState: VpnAdminState, now: number): void {
-    if (nextState === 'session_expired') {
-      this.dispatchAlert(
-        'session_expired',
-        '[云上工时] VPN 会话已失效，请重新登录',
-        [
-          `时间：${formatMailTime()}`,
-          `事件：VPN 会话仍处于失效状态（探测连续失败 ${this.state.consecutiveFailures} 次）`,
-          `上次成功：${this.state.lastSuccessAt ?? '无记录'}`,
-          `处理入口：${this.consoleUrl}`,
-        ].join('\n'),
-      );
-    } else if (nextState === 'qr_expired') {
-      this.dispatchAlert(
-        'qr_expired',
-        '[云上工时] VPN 登录二维码已失效',
-        [
-          `时间：${formatMailTime()}`,
-          '事件：VPN 登录二维码仍处于失效状态',
-          `处理入口：${this.consoleUrl}`,
-        ].join('\n'),
-      );
-    } else if (nextState === 'sms_waiting' && this.state.smsWaitingSince) {
+    if (nextState === 'sms_waiting' && this.state.smsWaitingSince) {
       const waited = now - Date.parse(this.state.smsWaitingSince);
       if (waited >= this.smsTimeoutMs) {
-        this.dispatchAlert(
+        this.triggerAlert(
           'sms_timeout',
           '[云上工时] VPN 短信验证未完成',
           [
             `时间：${formatMailTime()}`,
-            '事件：VPN 登录等待短信验证码已超过 ' +
-              `${Math.round(this.smsTimeoutMs / 60000)} 分钟仍未完成`,
+            `事件：VPN 登录等待短信验证码已超过 ${Math.round(this.smsTimeoutMs / 60000)} 分钟仍未完成`,
             `处理入口：${this.consoleUrl}`,
             '处理方式：打开控制台输入新的验证码，或点击「重新扫码」',
           ].join('\n'),
@@ -417,41 +445,61 @@ export class VpnAdminService implements OnModuleInit {
     }
   }
 
-  private dispatchAlert(kind: string, subject: string, text: string): void {
-    const now = Date.now();
-    if (
-      this.state.lastAlertKind === kind &&
-      this.state.lastAlertAt &&
-      now - Date.parse(this.state.lastAlertAt) < this.alertCooldownMs
-    ) {
+  private triggerAlert(kind: VpnAlertKind, subject: string, text: string): void {
+    if (this.pendingAlerts.has(kind)) {
       return;
     }
-    this.state.lastAlertKind = kind;
-    this.state.lastAlertAt = new Date(now).toISOString();
-    const recipient = this.mailer.primaryRecipient ?? '未配置收件人';
-    this.pushEvent('warn', `已触发邮件告警：${this.alertLabel(kind)}`);
-    void this.mailer.send(subject, text).then((result) => {
-      this.pushEvent(
-        result.ok ? 'info' : 'error',
-        result.ok ? `告警邮件已发送至 ${recipient}` : `告警邮件发送失败：${result.message}`,
-      );
-      void this.persistIfNeeded(true);
-    });
+    const now = Date.now();
+    const lastSentIso = this.state.alertCooldowns[kind];
+    if (lastSentIso && now - Date.parse(lastSentIso) < this.alertCooldownMs) {
+      return;
+    }
+    if ((this.alertRetryAfter[kind] ?? 0) > now) {
+      return;
+    }
+
+    if (!this.mailer.isConfigured()) {
+      const lastNotice = this.disabledNoticeAt[kind] ?? 0;
+      if (now - lastNotice >= this.alertCooldownMs) {
+        this.disabledNoticeAt[kind] = now;
+        this.pushEvent('info', `已触发「${this.alertLabel(kind)}」告警，未配置 MAIL_PASS 故仅记录不发信`);
+      }
+      return;
+    }
+
+    this.pendingAlerts.add(kind);
+    this.mailer
+      .send(subject, text)
+      .then(async (result) => {
+        if (result.ok) {
+          const sentIso = new Date().toISOString();
+          this.state.alertCooldowns[kind] = sentIso;
+          this.state.lastAlertAt = sentIso;
+          this.pushEvent('info', `告警邮件已发送至 ${this.mailer.primaryRecipient ?? ''}`);
+        } else {
+          this.alertRetryAfter[kind] = Date.now() + ALERT_FAIL_RETRY_MS;
+          this.pushEvent('error', `告警邮件发送失败：${result.message}`);
+        }
+        await this.persistIfNeeded(true);
+      })
+      .catch((error) => {
+        this.alertRetryAfter[kind] = Date.now() + ALERT_FAIL_RETRY_MS;
+        this.pushEvent('error', `告警邮件异常：${describeError(error)}`);
+        void this.persistIfNeeded(true);
+      })
+      .finally(() => {
+        this.pendingAlerts.delete(kind);
+      });
   }
 
-  private alertLabel(kind: string): string {
-    switch (kind) {
-      case 'session_expired':
-        return '会话失效';
-      case 'qr_expired':
-        return '二维码过期';
-      case 'sms_timeout':
-        return '短信验证超时';
-      case 'recovered':
-        return '会话恢复';
-      default:
-        return kind;
-    }
+  private alertLabel(kind: VpnAlertKind): string {
+    const labels: Record<VpnAlertKind, string> = {
+      session_expired: '会话失效',
+      qr_expired: '二维码过期',
+      sms_timeout: '短信验证超时',
+      recovered: '会话恢复',
+    };
+    return labels[kind];
   }
 
   private pushEvent(level: VpnAdminEventLevel, text: string): void {
@@ -475,17 +523,22 @@ export class VpnAdminService implements OnModuleInit {
 
   private buildSnapshot(): VpnAdminSnapshot {
     const state = this.state.state;
-    const qrRelated = state === 'qr_waiting' || state === 'qr_expired';
+    const smsExpiresAt =
+      state === 'sms_waiting' && this.state.smsWaitingSince
+        ? new Date(Date.parse(this.state.smsWaitingSince) + this.smsTimeoutMs).toISOString()
+        : null;
     return {
       ...this.getStatus(),
       mailConfigured: this.mailer.isConfigured(),
       mailTo: this.mailer.primaryRecipient,
-      qrImage: qrRelated ? (this.qrCache?.image ?? null) : null,
-      qrVersion: qrRelated ? (this.qrCache?.version ?? null) : null,
+      qrImage: state === 'qr_waiting' ? (this.qrCache?.image ?? null) : null,
+      qrVersion: state === 'qr_waiting' ? (this.qrCache?.version ?? null) : null,
       qrExpiresAt:
         state === 'qr_waiting' && this.qrCache
           ? new Date(this.qrCache.expiresAt).toISOString()
           : null,
+      smsExpiresAt,
+      sessionExpiredAlertAt: this.state.alertCooldowns.session_expired ?? null,
       smsAttemptsLeft: null,
       message: this.actionMessage,
       events: this.state.events.slice(-8).reverse(),

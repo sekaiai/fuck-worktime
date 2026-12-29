@@ -15,6 +15,7 @@ const bundle = await build({
           ['@nestjs/common', 'export const Injectable = () => (target) => target;'],
           ['axios', 'export default { create: () => ({ get: async () => ({ status: 200, data: {} }) }), isAxiosError: (error) => error?.isAxiosError === true };'],
           ['https', 'export class Agent {}'],
+          ['../common/times-proxy', 'export const createTimesHttpsAgent = () => ({}); export const getTimesProxyUrl = () => undefined; export const getBrowserProxy = () => undefined;'],
         ]);
 
         buildContext.onResolve({ filter: /.*/ }, (args) => {

@@ -2,8 +2,8 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpCode,
-  HttpException,
   HttpStatus,
   Post,
   UseGuards,
@@ -12,6 +12,7 @@ import {
 import { SubmitSmsDto } from './dto/submit-sms.dto';
 import { Public } from './public.decorator';
 import { VpnAdminAuthGuard } from './admin-auth.guard';
+import { VpnRateLimitGuard } from './vpn-rate-limit.guard';
 import { VpnAdminService } from './vpn-admin.service';
 import type {
   VpnAdminSnapshot,
@@ -21,29 +22,27 @@ import type {
   VpnSmsSubmitResponse,
 } from './vpn-admin.types';
 
-const SMS_RATE_LIMIT_WINDOW_MS = 60_000;
-const SMS_RATE_LIMIT_MAX_ATTEMPTS = 5;
-
 @Controller('vpn-admin')
-@UseGuards(VpnAdminAuthGuard)
+@UseGuards(VpnAdminAuthGuard, VpnRateLimitGuard)
 export class VpnAdminController {
-  private readonly smsAttemptTimestamps: number[] = [];
-
   constructor(private readonly vpnAdminService: VpnAdminService) {}
 
   @Public()
   @Get('status')
+  @Header('Cache-Control', 'no-store')
   getStatus(): VpnAdminStatus {
     return this.vpnAdminService.getStatus();
   }
 
   @Get('state')
+  @Header('Cache-Control', 'no-store')
   getSnapshot(): Promise<VpnAdminSnapshot> {
     return this.vpnAdminService.getSnapshot();
   }
 
   @Post('qr/refresh')
   @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
   async refreshQr(): Promise<{ state: VpnAdminState }> {
     const state = await this.vpnAdminService.refreshQr();
     return { state };
@@ -51,28 +50,15 @@ export class VpnAdminController {
 
   @Post('sms')
   @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
   async submitSms(@Body() dto: SubmitSmsDto): Promise<VpnSmsSubmitResponse> {
-    this.assertSmsRateLimit();
     return this.vpnAdminService.submitSms(dto.code);
   }
 
   @Post('test-mail')
   @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
   testMail(): Promise<VpnMailSendResult> {
     return this.vpnAdminService.testMail();
-  }
-
-  private assertSmsRateLimit(): void {
-    const now = Date.now();
-    while (
-      this.smsAttemptTimestamps.length > 0 &&
-      now - this.smsAttemptTimestamps[0] > SMS_RATE_LIMIT_WINDOW_MS
-    ) {
-      this.smsAttemptTimestamps.shift();
-    }
-    if (this.smsAttemptTimestamps.length >= SMS_RATE_LIMIT_MAX_ATTEMPTS) {
-      throw new HttpException('验证码提交过于频繁，请稍后重试', HttpStatus.TOO_MANY_REQUESTS);
-    }
-    this.smsAttemptTimestamps.push(now);
   }
 }

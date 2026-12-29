@@ -10,7 +10,7 @@ export const DEFAULT_VPN_ADMIN_STATE: VpnAdminPersistedState = {
   lastSuccessAt: null,
   probeLatencyMs: null,
   consecutiveFailures: 0,
-  lastAlertKind: null,
+  alertCooldowns: {},
   lastAlertAt: null,
   smsWaitingSince: null,
   events: [],
@@ -32,21 +32,35 @@ export class VpnAdminStore {
   async load(): Promise<{ state: VpnAdminPersistedState; existed: boolean }> {
     try {
       const content = await fs.readFile(this.filePath, 'utf-8');
-      const parsed = JSON.parse(content) as Partial<VpnAdminPersistedState>;
-      return {
-        state: {
-          ...DEFAULT_VPN_ADMIN_STATE,
-          ...parsed,
-          events: Array.isArray(parsed.events) ? parsed.events.slice(-30) : [],
-        },
-        existed: true,
+      const parsed = JSON.parse(content) as Partial<VpnAdminPersistedState> & {
+        lastAlertKind?: string | null;
       };
+      const alertCooldowns: Record<string, string> = {};
+      if (parsed.alertCooldowns && typeof parsed.alertCooldowns === 'object') {
+        for (const [kind, at] of Object.entries(parsed.alertCooldowns)) {
+          if (typeof at === 'string' && !Number.isNaN(Date.parse(at))) {
+            alertCooldowns[kind] = at;
+          }
+        }
+      }
+      // 兼容旧版单槽位持久化字段
+      if (parsed.lastAlertKind && parsed.lastAlertAt && !alertCooldowns[parsed.lastAlertKind]) {
+        alertCooldowns[parsed.lastAlertKind] = parsed.lastAlertAt;
+      }
+      const merged: VpnAdminPersistedState = {
+        ...DEFAULT_VPN_ADMIN_STATE,
+        ...parsed,
+        alertCooldowns,
+        events: Array.isArray(parsed.events) ? parsed.events.slice(-30) : [],
+      };
+      delete (merged as Partial<VpnAdminPersistedState> & { lastAlertKind?: string | null }).lastAlertKind;
+      return { state: merged, existed: true };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') {
         this.logger.warn(`读取 VPN 管理台状态失败，使用默认状态：${String(error)}`);
       }
-      return { state: { ...DEFAULT_VPN_ADMIN_STATE }, existed: false };
+      return { state: { ...DEFAULT_VPN_ADMIN_STATE, alertCooldowns: {}, events: [] }, existed: false };
     }
   }
 

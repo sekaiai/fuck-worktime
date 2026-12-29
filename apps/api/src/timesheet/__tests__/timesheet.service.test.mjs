@@ -23,6 +23,7 @@ const bundle = await build({
           ],
           ['axios', 'export default { create: () => ({}), isAxiosError: (error) => error?.isAxiosError === true };'],
           ['https', 'export class Agent {}'],
+          ['../common/times-proxy', 'export const createTimesHttpsAgent = () => ({}); export const getTimesProxyUrl = () => undefined; export const getBrowserProxy = () => undefined;'],
           ['../dingtalk/dingtalk.store', 'export class DingtalkStore {}'],
           ['./ai/ai.service', 'export class AiService {}'],
         ]);

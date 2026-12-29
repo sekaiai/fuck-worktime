@@ -7,6 +7,7 @@ export type VpnAdminState =
   | 'browser_unavailable';
 
 export type VpnAdminEventLevel = 'info' | 'warn' | 'error';
+export type VpnAlertKind = 'session_expired' | 'qr_expired' | 'sms_timeout' | 'recovered';
 
 export interface VpnAdminEvent {
   at: string;
@@ -20,7 +21,9 @@ export interface VpnAdminPersistedState {
   lastSuccessAt: string | null;
   probeLatencyMs: number | null;
   consecutiveFailures: number;
-  lastAlertKind: string | null;
+  /** 各告警类型最近一次「发送成功」的时间（ISO），用于独立冷却 */
+  alertCooldowns: Record<string, string>;
+  /** 最近一次告警邮件发送成功时间 */
   lastAlertAt: string | null;
   smsWaitingSince: string | null;
   events: VpnAdminEvent[];
@@ -41,6 +44,10 @@ export interface VpnAdminSnapshot extends VpnAdminStatus {
   qrImage: string | null;
   qrVersion: string | null;
   qrExpiresAt: string | null;
+  /** 短信验证超时截止时刻（ISO），非 sms_waiting 时为 null */
+  smsExpiresAt: string | null;
+  /** 最近一次会话失效告警邮件发送成功时间（ISO） */
+  sessionExpiredAlertAt: string | null;
   smsAttemptsLeft: number | null;
   message: string | null;
   events: VpnAdminEvent[];

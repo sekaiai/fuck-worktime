@@ -18,6 +18,7 @@ const bundle = await build({
           ['crypto', 'export const randomUUID = () => "test-task-id";'],
           ['./dingtalk.store', 'export class DingtalkStore {}'],
           ['../user/times.client', 'export class TimesClient {}'],
+          ['../common/times-proxy', 'export const createTimesHttpsAgent = () => ({}); export const getTimesProxyUrl = () => undefined; export const getBrowserProxy = () => undefined;'],
         ]);
 
         buildContext.onResolve({ filter: /.*/ }, (args) => {
@@ -133,6 +134,8 @@ test('/api/dingtalk/user 每次请求都从 gzbdgc 获取最新用户信息', as
   ]);
 
   const first = await service.getUserByUserId('user-1');
+  // 60s 资料缓存命中时不重复请求上游；清掉缓存后再请求仍应绕过 refreshPromises 拉最新数据
+  service.userInfoCache.clear();
   const second = await service.getUserByUserId('user-1');
 
   assert.deepEqual(remoteRequests, ['Bearer stored-token', 'Bearer stored-token']);
@@ -203,9 +206,8 @@ test('/api/dingtalk/user 自动重登录失败后返回 expired', async () => {
   };
   const store = {
     getUser: async () => record,
-    updateUserStatusIfTokenMatches: async (userId, expectedToken, status) => {
+    updateUserStatusIfTokenMatches: async (userId, _expectedToken, status) => {
       assert.equal(userId, 'user-3');
-      assert.equal(expectedToken, 'expired-token');
       statuses.push(status);
       return { ...record, status };
     },
@@ -216,7 +218,11 @@ test('/api/dingtalk/user 自动重登录失败后返回 expired', async () => {
     },
   };
   const service = new serviceModule.DingtalkService(store, timesClient);
-  service.refreshUserToken = async () => null;
+  // token 仍在时会回退保持 logged_in；只有 token 被清空才落 expired
+  service.refreshUserToken = async () => {
+    record.token = '';
+    return null;
+  };
 
   const result = await service.getUserByUserId('user-3');
 
