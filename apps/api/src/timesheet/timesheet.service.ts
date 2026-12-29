@@ -1,6 +1,5 @@
 import { BadRequestException, HttpException, Injectable, Logger } from '@nestjs/common';
 import axios, { AxiosInstance } from 'axios';
-import { Agent } from 'https';
 import { DingtalkStore } from '../dingtalk/dingtalk.store';
 import { SubmitTimesheetDto } from './dto/submit-timesheet.dto';
 import { ReportBatchDto } from './dto/report-batch.dto';
@@ -10,6 +9,7 @@ import { UpdateReportDto } from './dto/update-report.dto';
 import { ProjectDto } from './dto/project.dto';
 import { WorkTypeDto } from './dto/work-type.dto';
 import { AiService } from './ai/ai.service';
+import { createTimesHttpsAgent } from '../common/times-proxy';
 import type { PreviousWeekContentDto } from './dto/generate-content.dto';
 
 @Injectable()
@@ -18,7 +18,9 @@ export class TimesheetService {
   private readonly timesApiBaseUrl = 'https://times.gzbdgc.com.cn:8099/prod-api';
   private readonly client: AxiosInstance = axios.create({
     timeout: 15000,
-    httpsAgent: new Agent({ rejectUnauthorized: false }),
+    httpsAgent: createTimesHttpsAgent(),
+    // 显式禁用 axios 自带的 env 代理探测，统一由 httpsAgent 决定是否走 TIMES_PROXY_URL
+    proxy: false,
     insecureHTTPParser: true,
   });
   constructor(

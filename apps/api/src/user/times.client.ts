@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import axios, { AxiosError, AxiosInstance } from 'axios';
-import { Agent } from 'https';
+
+import { createTimesHttpsAgent } from '../common/times-proxy';
 
 export class TimesClientError extends Error {
   constructor(
@@ -22,7 +23,9 @@ export class TimesClient {
   private readonly client: AxiosInstance = axios.create({
     baseURL: 'https://times.gzbdgc.com.cn:8099',
     timeout: 15000,
-    httpsAgent: new Agent({ rejectUnauthorized: false }),
+    httpsAgent: createTimesHttpsAgent(),
+    // 显式禁用 axios 自带的 env 代理探测，统一由 httpsAgent 决定是否走 TIMES_PROXY_URL
+    proxy: false,
     insecureHTTPParser: true,
     headers: {
       Accept: 'application/json, text/plain, */*',

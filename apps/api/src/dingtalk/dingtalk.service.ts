@@ -6,6 +6,7 @@ import { type Browser, type BrowserContext, chromium, type Page } from 'playwrig
 import { DingtalkStore, type DingtalkUserRecord } from './dingtalk.store';
 import { type DingtalkLoginStatus, type UserInfoData } from './dto/user-info.dto';
 import { TimesClient } from '../user/times.client';
+import { getBrowserProxy } from '../common/times-proxy';
 
 interface DingAuthResponse {
   msg: string;
@@ -87,8 +88,10 @@ export class DingtalkService {
       // 步骤 1: 启动浏览器
       // ============================================
       this.logger.log('[步骤1] 启动浏览器');
+      const browserProxy = getBrowserProxy();
       browser = await chromium.launch({
         headless: true,
+        ...(browserProxy ? { proxy: browserProxy } : {}),
         args: [
           '--no-sandbox',
           '--disable-setuid-sandbox',
@@ -662,8 +665,10 @@ export class DingtalkService {
     let page: Page | null = null;
 
     try {
+      const browserProxy = getBrowserProxy();
       browser = await chromium.launch({
         headless: true,
+        ...(browserProxy ? { proxy: browserProxy } : {}),
         args: [
           '--no-sandbox',
           '--disable-setuid-sandbox',

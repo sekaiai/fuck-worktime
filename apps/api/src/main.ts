@@ -5,10 +5,13 @@ import type { ValidationError } from 'class-validator';
 import { NestFactory } from '@nestjs/core';
 
 import { AppModule } from './app.module';
+import { getTimesProxyUrl } from './common/times-proxy';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
   const app = await NestFactory.create(AppModule);
+  const timesProxyUrl = getTimesProxyUrl();
+  logger.log(timesProxyUrl ? `工时上游代理：${timesProxyUrl}` : '工时上游代理：未配置，直连');
 
   // 全部开放：反射任意来源，允许携带凭据
   app.enableCors({ origin: true, credentials: true });
