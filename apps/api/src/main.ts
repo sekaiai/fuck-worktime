@@ -55,6 +55,7 @@ const propertyNames: Record<string, string> = {
   p256dh: '公钥',
   auth: '认证密钥',
   days: '天数',
+  code: '验证码',
 };
 
 function formatValidationError(error: ValidationError): string[] {

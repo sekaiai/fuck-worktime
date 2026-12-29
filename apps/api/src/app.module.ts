@@ -5,6 +5,7 @@ import { HealthModule } from './health/health.module';
 import { DingtalkModule } from './dingtalk/dingtalk.module';
 import { PushModule } from './push/push.module';
 import { TimesheetModule } from './timesheet/timesheet.module';
+import { VpnAdminModule } from './vpn-admin/vpn-admin.module';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { TimesheetModule } from './timesheet/timesheet.module';
     DingtalkModule,
     PushModule,
     TimesheetModule,
+    VpnAdminModule,
   ],
 })
 export class AppModule {}
