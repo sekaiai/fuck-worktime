@@ -9,6 +9,8 @@ coverage/
 
 apps/api/.env
 apps/web/.env
+# zju-connect 预编译二进制（不入 git，用 scripts/build-zju-connect.sh 构建）
+apps/api/bin/
 
 /.workbuddy
 /apps/api/data

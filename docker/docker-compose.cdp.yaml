@@ -1,0 +1,78 @@
+# 旧图形容器回退方案（kenvix aTrust + Electron/Chromium + VNC + socat CDP 桥）。
+# 仅在纯协议模式（docker-compose.yaml）不可用、需要回退时使用：
+#   docker compose -f docker-compose.cdp.yaml up -d
+# 注意：若 fuck-api 已在运行，请先执行 docker compose down 再切换，避免容器名冲突。
+services:
+  fuck-atrust:
+    image: kenvix/docker-atrust-autologin:latest
+    container_name: fuck-atrust
+    restart: unless-stopped
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    sysctls:
+      - net.ipv4.conf.default.route_localnet=1
+    shm_size: 512m
+    environment:
+      - TZ=Asia/Shanghai
+      - URLWIN=1
+      - ATRUST_OPTS=--portal_address="https://117.187.5.139:44431" --login_timeout=86400
+      - "PASSWORD=${ATRUST_VNC_PASSWORD}"
+    volumes:
+      - ./atrust-data:/root
+    ports:
+      - "127.0.0.1:5901:5901"
+      - "127.0.0.1:8888:8888"
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  fuck-atrust-cdp:
+    image: kenvix/docker-atrust-autologin:latest
+    container_name: fuck-atrust-cdp
+    restart: unless-stopped
+    depends_on:
+      - fuck-atrust
+    network_mode: "service:fuck-atrust"
+    entrypoint: ["/usr/bin/socat"]
+    command: ["TCP-LISTEN:9222,bind=0.0.0.0,reuseaddr,fork", "TCP:127.0.0.1:55555"]
+
+  fuck-api:
+    image: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/mcr.microsoft.com/playwright:v1.59.1-jammy
+    container_name: fuck-api
+    restart: always
+    working_dir: /app
+    command: ["node", "dist/main.js"]
+    volumes:
+      - ${FUCK_API_HOST_DIR:-/home/fuck-working/apps/api}:/app
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+    environment:
+      - NODE_ENV=production
+      - TZ=Asia/Shanghai
+      - VPN_DRIVER=cdp
+      - TIMES_PROXY_URL=http://fuck-atrust:8888
+      - VPN_CDP_URL=http://fuck-atrust:9222
+      - VPN_ADMIN_TOKEN=${VPN_ADMIN_TOKEN}
+      - VPN_PORTAL_URL=${VPN_PORTAL_URL:-https://117.187.5.139:44431/portal/#/login}
+      - VPN_PROBE_URL=${VPN_PROBE_URL:-https://times.gzbdgc.com.cn:8099/}
+      - VPN_PROBE_PROXY=${VPN_PROBE_PROXY:-http://fuck-atrust:8888}
+      - VPN_CONSOLE_URL=${VPN_CONSOLE_URL:-}
+      - VPN_ALERT_COOLDOWN_HOURS=${VPN_ALERT_COOLDOWN_HOURS:-6}
+      - VPN_SMS_TIMEOUT_MINUTES=${VPN_SMS_TIMEOUT_MINUTES:-10}
+      - VPN_QR_TTL_SECONDS=${VPN_QR_TTL_SECONDS:-120}
+      - MAIL_USER=${MAIL_USER:-am@logacg.com}
+      - MAIL_PASS=${MAIL_PASS:-}
+    depends_on:
+      - fuck-atrust
+      - fuck-atrust-cdp
+    ports:
+      - "127.0.0.1:10016:10002"
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"

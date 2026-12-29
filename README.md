@@ -52,7 +52,7 @@ cp apps/api/.env.example apps/api/.env
 | `PORT` | 后端监听端口，默认 `10002` |
 | `AI_API_URL` / `AI_API_KEY` / `AI_MODEL` | OpenAI 兼容 AI 服务，用于 AI 生成填报内容 |
 | `VAPID_SUBJECT` / `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | Web Push 推送必需；密钥对生成：`npx web-push generate-vapid-keys --json` |
-| `TIMES_PROXY_URL` | 可选。访问内网工时系统（`times.gzbdgc.com.cn`）的 HTTP 代理，如 `http://fuck-atrust:8888`；不配置则直连。配置后工时 axios 走代理，Playwright 仅工时域名走代理（`.dingtalk.com` 登录页与扫码直连） |
+| `TIMES_PROXY_URL` | 可选。访问内网工时系统（`times.gzbdgc.com.cn`）的 HTTP 代理；默认纯协议模式未设置时为 `http://127.0.0.1:10881`（旧 CDP 模式配 `http://fuck-atrust:8888`）。工时 axios 走该代理，Playwright 仅工时域名走代理（`.dingtalk.com` 直连） |
 
 钉钉凭据、推送订阅等运行时数据存放于 `apps/api/data/user-config.json`（运行时生成，不纳入版本库）。
 
@@ -130,14 +130,15 @@ docker compose up -d
 - SPA 回退：`location / { try_files $uri /index.html; }`
 - 生产前端请求同源相对路径 `/api`，需将 `/api` 反向代理到后端（默认 `http://127.0.0.1:10016`）；`/api/` 反代与 `/vpn-admin`（含 `noindex` 与可选 Basic Auth）配置已写入 [docker/openresty/conf.d/my.conf](docker/openresty/conf.d/my.conf)，请按证书配置 HTTPS
 
-### 6. VPN（aTrust 容器，访问内网工时系统必需）
+### 6. VPN（纯协议 zju-connect 内嵌隧道，访问内网工时系统必需）
 
-当前 `times.gzbdgc.com.cn:8099` 仅经 aTrust 零信任 VPN 可达。`docker/docker-compose.yaml` 已内置 `fuck-atrust` 服务（`kenvix/docker-atrust-autologin`），容器内提供 HTTP 代理 `8888`，`fuck-api` 通过 `TIMES_PROXY_URL=http://fuck-atrust:8888` 仅将工时相关请求走代理。
+当前 `times.gzbdgc.com.cn:8099` 仅经 aTrust 零信任 VPN 可达。默认采用**纯协议方案**（`VPN_DRIVER=protocol`）：后端内嵌运行单个 Go 二进制 [zju-connect](https://github.com/mythologyli/zju-connect)（RSS 约 15MB、空闲 CPU ≈ 0），在 `fuck-api` 内提供本地 HTTP 代理 `127.0.0.1:10881`，`TIMES_PROXY_URL` 指向该代理，**不再需要** kenvix 图形容器（Electron/VNC/Chromium，约 476MB+）或 CDP 桥。
 
-- 首次登录可访问独立运维页 `/vpn-admin`：页面展示钉钉二维码、接收短信验证码并实时显示 VPN 会话状态；也可继续用 SSH 隧道 + VNC 兜底（`ssh -L 5901:127.0.0.1:5901 user@server`）
-- `/vpn-admin` 使用独立管理员口令（环境变量 `VPN_ADMIN_TOKEN`），不依赖主站登录态；VPN 失效、二维码过期、短信验证超时时发送邮件提醒（`MAIL_USER` / `MAIL_PASS`，其余默认）
-- 镜像离线导入、`docker/.env` 配置（`VPN_ADMIN_TOKEN`、`MAIL_USER`、`MAIL_PASS` 等）、验证与重登步骤见 [docker/DEPLOY.md](docker/DEPLOY.md)
-- 不设置 `TIMES_PROXY_URL` 时后端行为与直连完全一致，可随时回滚
+- 登录管理页 `/vpn-admin`：后端纯 HTTP 完成钉钉二维码生成/轮询、票据交换、签名上报与短信验证，前端直接展示二维码 DataURL、脱敏手机号与重发短信按钮；短信验证成功后自动拉起/重启隧道
+- 会话凭证持久化在 `apps/api/data/vpn-admin/client-data.json`，后端或容器重启后自动复用 `sid` 恢复隧道，无需重新扫码；跨天会话过期后需重新扫码+短信
+- 管理页使用独立口令 `VPN_ADMIN_TOKEN`（不能为默认占位值），VPN 失效、短信超时会发送邮件提醒（`MAIL_USER` / `MAIL_PASS`）
+- 二进制构建与部署：`./scripts/build-zju-connect.sh` 产出 Linux amd64 静态二进制，详见 [docker/DEPLOY.md](docker/DEPLOY.md)
+- 回退：使用 `docker/docker-compose.cdp.yaml`（`VPN_DRIVER=cdp`，恢复原 `fuck-atrust` 图形容器与 `8888` 代理；该模式下需在 `docker/.env` 配 `ATRUST_VNC_PASSWORD`）
 
 ## 常用命令
 

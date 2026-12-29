@@ -11,12 +11,15 @@ Upload only the following content to the server:
       dist/
       node_modules/
       data/
+      bin/
+        zju-connect          # Linux amd64 静态编译的 zju-connect（纯协议模式必需）
       package.json
       .env
     web/
       dist/
   docker/
     docker-compose.yaml
+    docker-compose.cdp.yaml  # 可选：旧图形容器回退方案
     .env
     openresty/
       conf.d/
@@ -43,80 +46,112 @@ Run Docker Compose from `/home/fuck-working/docker`:
 docker compose up -d
 ```
 
-## VPN：aTrust 容器（访问内网工时系统必需）
+## VPN：纯协议 zju-connect（访问内网工时系统必需，默认方案）
 
-`times.gzbdgc.com.cn:8099` 仅经 aTrust 零信任 VPN 可达。Compose 中的 `fuck-atrust` 运行 aTrust 客户端并提供本地 HTTP 代理 `8888`；`fuck-api` 通过 `TIMES_PROXY_URL=http://fuck-atrust:8888` 让工时相关请求走该代理：`TimesClient`/`TimesheetService` 的 axios 走代理，Playwright 浏览器通过 `proxy.bypass` 仅让工时域名走代理（`.dingtalk.com` 登录二维码页与扫码轮询直连，不受 VPN 隧道抖动影响），AI 接口与 Web Push 仍直连。
+`times.gzbdgc.com.cn:8099` 仅经 aTrust 零信任 VPN 可达。默认采用**纯协议模式**（`VPN_DRIVER=protocol`）：`fuck-api` 容器启动时由后端内嵌拉起单 Go 二进制 `zju-connect` 作为子进程，提供纯用户态 HTTP 代理 `127.0.0.1:10881` 与 SOCKS5 `127.0.0.1:11081`（仅容器内回环，不映射宿主机）。
+
+相比旧方案（kenvix 官方容器内 Electron + Chromium + Xvnc + 桌面，实测约 476MB、CPU 14%）：
+
+- **资源占用极低**：`zju-connect` 实测 RSS 约 15MB、空闲 CPU ≈ 0%；
+- **不需要特权能力**：纯用户态代理模式无需 `/dev/net/tun`、`NET_ADMIN` 或 `sysctls`；
+- **不需要 VNC / CDP / socat 桥**：`/vpn-admin` 页面直接展示后端生成的钉钉二维码 DataURL，扫码与短信验证全程纯 HTTP；
+- **保留原有依赖**：`fuck-api` 仍使用 Playwright 基础镜像，因为工时填报/钉钉登录自动化仍使用 Playwright 浏览器；Playwright 访问工时站点同样经 `TIMES_PROXY_URL`（`.dingtalk.com` 等域名已 bypass 直连）。
 
 ### 前置条件
 
-- Linux amd64 宿主机，Docker Compose v2，`/dev/net/tun` 存在
+- Linux amd64 宿主机，Docker Compose v2
 - 宿主机可访问 VPN 门户：`curl -sk -o /dev/null -w '%{http_code}\n' https://117.187.5.139:44431/portal/` 返回 `200`
-- 容器需要 `NET_ADMIN` 与 `/dev/net/tun`，VNC 与代理端口只绑定 `127.0.0.1`
 
-### 1. 导入镜像
+### 1. 构建并上传 zju-connect 二进制
 
-Docker Hub 不可直连时使用离线包导入：
+`zju-connect` 为开源纯协议客户端（固定版本 `v1.3.1`），二进制不入 Git 仓库。在有 Go 1.25+ 的开发机上执行：
 
 ```bash
-xz -dc docker-atrust-autologin-amd64.tar.xz | docker load
-docker tag kenvix/docker-atrust-autologin:amd64 kenvix/docker-atrust-autologin:latest
+# 同时产出 Linux amd64（服务器用）和本机平台（本地开发用）两份二进制
+./scripts/build-zju-connect.sh
+
+# 若无法拉取 GitHub，可先在本地准备好 v1.3.1 源码目录后离线编译：
+ZJU_SRC_DIR=/path/to/zju-connect ./scripts/build-zju-connect.sh
+```
+
+将产物上传到服务器并赋予可执行权限（容器内 `/app` 即宿主机 `/home/fuck-working/apps/api`）：
+
+```bash
+scp apps/api/bin/linux-amd64/zju-connect <user>@<server>:/tmp/zju-connect
+ssh <user>@<server> 'mkdir -p /home/fuck-working/apps/api/bin && mv /tmp/zju-connect /home/fuck-working/apps/api/bin/zju-connect && chmod +x /home/fuck-working/apps/api/bin/zju-connect'
 ```
 
 ### 2. 配置 docker/.env
 
 ```bash
-ATRUST_VNC_PASSWORD=<强密码，仅用于 VNC>
 VPN_ADMIN_TOKEN=<强随机串，管理台口令，不能保留默认 change-me-admin-token>
+VPN_CONSOLE_URL=https://<你的域名>/vpn-admin
+MAIL_USER=am@logacg.com
+MAIL_PASS=<QQ邮箱授权码，可选，留空则不发邮件>
 ```
 
-- `ATRUST_VNC_PASSWORD` 会注入容器环境变量 `PASSWORD`（aTrustLogin 约定的 VNC 密码变量名）。登录为钉钉扫码 + 短信验证，无需在配置中保存 VPN 账号密码。
 - `VPN_ADMIN_TOKEN` 是 `/vpn-admin` 页面口令；未配置或仍为 `change-me-admin-token` 时管理接口返回 503。可用 `openssl rand -hex 24` 生成。
+- 纯协议模式不需要 `ATRUST_VNC_PASSWORD`（仅回退 `cdp` 图形容器时使用）。
 - `fuck-api` 的卷挂载默认 `/home/fuck-working/apps/api:/app`（与本文件布局一致）。若部署在其他目录，在 `docker/.env` 设置 `FUCK_API_HOST_DIR=<你的 apps/api 绝对路径>`。
 
-### 3. 首次登录（人工一次）
+### 3. 启动与首次登录（/vpn-admin 网页完成）
 
 ```bash
 cd /home/fuck-working/docker
+# 若之前运行过旧三容器方案，先停掉旧栈避免容器名占用：
+# docker compose down
 docker compose up -d
-# 本机执行，经 SSH 隧道访问容器 VNC 桌面
-ssh -L 5901:127.0.0.1:5901 <user>@<server>
-# 另开终端（macOS）：open vnc://127.0.0.1:5901
+docker compose logs -f fuck-api   # 观察 zju-connect 启动日志
 ```
 
-在 VNC 中的 Chromium 页面里：勾选 Terms of Use → 钉钉扫码 → 输入短信验证码，页面跳到 `iwork.gzbdgc.com.cn:32379` 即登录成功。`ATRUST_OPTS` 中 `--login_timeout=86400`（放大到 24h 减少脚本重刷打断，但 kenvix 脚本从启动锚点计时且 `is_logged` 不识别 iwork 页，约每 24h 仍可能自动跳回一次门户登录页，属已知残留行为；掉线优先用 `/vpn-admin` 重新扫码）。登录态持久化在 `docker/atrust-data`（映射容器 `/root`）。
+浏览器打开 `https://<站点>/vpn-admin`，输入 `VPN_ADMIN_TOKEN`：
 
-> 首次部署建议直接用下文 `/vpn-admin` 网页完成扫码与短信登录，无需 SSH+VNC；VNC 作为兜底保留。
+1. 无已保存凭证时会自动显示钉钉二维码（每约 105 秒自动刷新防过期）；
+2. 用钉钉 App 扫码并在手机上确认，后端自动交换票据、签名 `reportEnv` 进入短信阶段并**自动发送验证码**；
+3. 页面出现短信输入框和脱敏手机号（如 `136****5005`），填入验证码提交（短信到达慢可点「重发短信」，有 55s 间隔保护）；
+4. 后端拿到 `sid` Cookie 后写入 `/home/fuck-working/apps/api/data/vpn-admin/client-data.json`（权限 0600），并拉起 `zju-connect`；探针实测 `times.gzbdgc.com.cn:8099` 返回 2xx 后状态变为「已登录」。
+
+若容器重启或后端重启：只要 `client-data.json` 存在，后端启动时会直接复用其中的会话 Cookie 拉起隧道，无需重新扫码（已实测验证）。跨天门户会话过期后，页面会出现「重新扫码登录」按钮，重扫一次即可。
 
 ### 4. 验证
 
 ```bash
-# 容器状态与虚拟网卡
-docker compose ps
-docker exec fuck-atrust sh -lc 'ip -o link | grep utun'
+# 容器内直接经本地 10881 代理访问工时站点，应返回 200（直连时为超时）
+docker compose exec fuck-api sh -lc 'curl -sS -x http://127.0.0.1:10881 -o /dev/null -w "%{http_code} %{time_total}\n" https://times.gzbdgc.com.cn:8099/'
 
-# 后端经代理访问工时站点，应返回 200（直连时为超时）
-docker compose exec fuck-api sh -lc 'curl -sS -x http://fuck-atrust:8888 -o /dev/null -w "%{http_code} %{time_total}\n" https://times.gzbdgc.com.cn:8099/'
+# 轻量状态接口（免鉴权，应返回 "state":"logged_in","driver":"protocol"）
+curl -sS http://127.0.0.1:10016/api/vpn-admin/status
 
-# 钉钉登录页经代理可访问，应返回 302
-docker compose exec fuck-api sh -lc 'curl -sS -x http://fuck-atrust:8888 -o /dev/null -w "%{http_code}\n" https://login.dingtalk.com/'
-
-# 后端启动日志应出现：工时上游代理：http://fuck-atrust:8888
-docker compose logs fuck-api | grep 工时上游代理
+# 后端启动日志应出现：工时上游代理：http://127.0.0.1:10881/
+docker compose logs fuck-api | grep -E "工时上游代理|zju-connect"
 ```
 
-然后在页面完整验证：获取钉钉二维码 → 扫码登录 → 获取用户信息 → 拉取工时/项目列表 → 填报成功。
+然后在业务页面完整验证：获取钉钉二维码 → 扫码登录 → 获取用户信息 → 拉取工时/项目列表 → 填报成功。
 
 ### 5. 运维与故障处理
 
-- 工时接口大面积超时或 500 时，先看 `docker compose logs --tail 100 fuck-atrust`；多为 VPN 会话过期，按第 3 步经 VNC 重新扫码/输入验证码即可
-- 容器内仅 HTTP 代理 `8888` 可用于访问内网（SOCKS5 `1080` 实测超时，不要使用）
-- 门户若强制升级客户端导致旧镜像无法连接，需用官方 deb 通过 `docker-easyconnect` 仓库的 `VPN_TYPE=ATRUST` 重新构建镜像
-- 建议对代理访问工时站点结果做定时探测告警（如每 5 分钟 `curl -x http://127.0.0.1:8888 https://times.gzbdgc.com.cn:8099/`）
+- **探针节奏**：默认每 60s 探测 `https://times.gzbdgc.com.cn:8099/`（`maxRedirects: 0` 严格 2xx 才算成功）；探测失败结果仅缓存 10s，以便隧道恢复后快速翻绿。连续失败 ≥3 次判 `session_expired` 并按冷却发送邮件。
+- **探针/代理优先级**：隧道实测 200 时恒判 `logged_in`（即使登录页残留）；隧道不通时短信阶段优先于 `session_expired`。
+- **短信安全限制**：门户对错误验证码有次数限制（例如 10 次），连续输错达到上限会被作废，需点「重新扫码」。
+- **日志**：`zju-connect` 子进程的 stdout/stderr 直接汇入 `fuck-api` 日志（前缀 `[zju-connect]`），受 Docker `local` logging 10MB×3 滚动限制，不会写爆磁盘。启动初期出现的 `aTrust anti-MITM request nonce mismatch` 在 zju-connect v1.3.1 中为非致命日志，随后 `Already logged in` 正常建隧道即可忽略。
+- **端口说明**：`10881`/`11081` 仅绑定在 `fuck-api` 容器内 `127.0.0.1`，宿主机与外网均无法直连；诊断时请用 `docker compose exec fuck-api ...`。
 
-### 6. 回滚
+### 6. 回滚方案
 
-- 代码侧：`TIMES_PROXY_URL` 未设置时代理逻辑不生效，与直连行为一致
-- 部署侧：从 `docker-compose.yaml` 移除 `TIMES_PROXY_URL` 与 `depends_on` 后重建 `fuck-api`；或 `docker compose stop fuck-atrust`
+**代码内回退开关（CDP 图形容器模式）**：
+
+`apps/api` 完整保留了 `cdp` 驱动实现（`vpn-cdp.service.ts`）。当纯协议隧道在服务器上遇到兼容问题（如门户强制升级协议、终端合规检测拦截）时，用随附的回退 compose 一键恢复旧栈：
+
+```bash
+cd /home/fuck-working/docker
+docker compose down
+# 确保 .env 中配置了 ATRUST_VNC_PASSWORD 与 VPN_ADMIN_TOKEN，且 kenvix 镜像已导入
+docker compose -f docker-compose.cdp.yaml up -d
+```
+
+`docker-compose.cdp.yaml` 会启动 `fuck-atrust`（`8888` 代理、仅回环 `5901` VNC）+ `fuck-atrust-cdp`（内网 `9222` socat 桥）+ `fuck-api`（注入 `VPN_DRIVER=cdp`、`TIMES_PROXY_URL=http://fuck-atrust:8888`、`VPN_CDP_URL=http://fuck-atrust:9222`），`/vpn-admin` 自动切回 CDP 控制与二维码截图逻辑。
+
+**仅临时直连验证**：在 `fuck-api` 环境变量中去掉 `TIMES_PROXY_URL` 并设置 `VPN_PROBE_PROXY=""`（需直连可达内网，否则仅恢复业务进程本身）。
 
 ## VPN 登录管理台（/vpn-admin）
 
@@ -127,7 +162,7 @@ docker compose logs fuck-api | grep 工时上游代理
 - 页面：`https://<站点>/vpn-admin`（前端独立路由，不挂导航入口；请勿公开宣传）
 - 管理员口令：`docker/.env` 的 `VPN_ADMIN_TOKEN`，页面首次打开时输入并保存在 `sessionStorage`，请求头 `X-VPN-Admin-Token`
 - 未配置 `VPN_ADMIN_TOKEN` 时管理接口返回 503；口令错误返回 401
-- 建议在 OpenResty 对 `/vpn-admin` 与 `/api/vpn-admin/` 再加一层 Basic Auth 与 HTTPS；不要将 CDP（9222）、VNC（5901）、代理（8888）暴露公网
+- 建议在 OpenResty 对 `/vpn-admin` 与 `/api/vpn-admin/` 再加一层 Basic Auth 与 HTTPS；纯协议模式不再开放 CDP 9222、VNC 5901、代理 8888 端口
 - 生产必须配置 HTTPS：管理员口令与二维码都经 HTTPS 传输；`fuck-api` 的 `10016` 只绑定宿主机 `127.0.0.1`，外部无法绕过 OpenResty 直连后端
 
 ### OpenResty 配置（已内置在 `openresty/conf.d/my.conf`）
@@ -141,42 +176,46 @@ docker compose logs fuck-api | grep 工时上游代理
 
 ### 架构增量
 
-- `docker-compose.yaml` 新增 `fuck-atrust-cdp`：与 `fuck-atrust` 共享网络命名空间，用 `/usr/bin/socat` 把 Chromium 调试端口 `127.0.0.1:55555` 以 `9222` 暴露给 compose 内网（不映射宿主机端口）
-- 后端新增独立模块 `apps/api/src/vpn-admin/`（`/api/vpn-admin/*`），含 CDP 控制、60s 状态探针、状态持久化（`apps/api/data/vpn-admin/status.json`）、邮件告警
-- `ATRUST_OPTS` 的 `--login_timeout` 调整为 `86400`，避免登录过程中脚本刷新门户打断验证码输入
+- 后端模块 `apps/api/src/vpn-admin/`：
+  - `vpn-protocol.service.ts`（默认）：纯 HTTP 钉钉扫码/短信认证链 + HMAC-SHA256 `reportEnv` 签名 + `zju-connect` 子进程守护（异常退出指数退避重启、最多 8 次后等待人工处理）；
+  - `vpn-cdp.service.ts`：仅 `VPN_DRIVER=cdp` 回退模式启用；
+  - `vpn-probe.service.ts`：工时站点探针（成功缓存 60s、失败缓存 10s，单飞合并）；
+  - 状态持久化：`apps/api/data/vpn-admin/status.json`；凭证持久化：`apps/api/data/vpn-admin/client-data.json` 与设备标识 `protocol-device.json`。
+- `main.ts` 启用了 `app.enableShutdownHooks()`，后端收到 `SIGTERM`（如 `docker stop`）时会先停止子进程 `zju-connect` 再退出，不留孤儿进程。
 
-### 必需/可选环境变量（docker/.env）
+### 环境变量一览（docker/.env）
 
 | 变量 | 说明 |
 | --- | --- |
 | `VPN_ADMIN_TOKEN` | 管理台管理员口令（必填，强随机串） |
 | `VPN_CONSOLE_URL` | 管理台公网地址，用于邮件内直达链接，如 `https://ys.kun123.fun/vpn-admin` |
+| `VPN_PROTOCOL_PORTAL_ORIGIN` | 纯协议模式门户源，默认 `https://117.187.5.139:44431` |
 | `MAIL_USER` | 发信账号（默认 `am@logacg.com`），收件人也默认同此账号 |
 | `MAIL_PASS` | QQ 邮箱授权码；留空则禁用邮件，不影响探针与页面 |
 | （内置默认） | SMTP 固定为 `smtp.qq.com:587`、`secure=false`，无需配置 |
 | `VPN_ALERT_COOLDOWN_HOURS` | 同一告警重复发送冷却，默认 6 小时 |
 | `VPN_SMS_TIMEOUT_MINUTES` | 等待短信验证超时告警阈值，默认 10 分钟 |
 | `VPN_QR_TTL_SECONDS` | 二维码前端倒计时估算时长，默认 120 秒 |
-| `VPN_CDP_URL` / `VPN_PORTAL_URL` / `VPN_PROBE_URL` / `VPN_PROBE_PROXY` | 默认值已在 compose 中给出，通常无需修改 |
+| `ATRUST_VNC_PASSWORD` | **仅回退 `cdp` 模式需要** |
 
 ### 接口
 
 均位于 `/api/vpn-admin`，除 `GET /status`（免鉴权只读）外都要求 `X-VPN-Admin-Token`：
 
-- `GET /status`：轻量状态（`state`、`lastCheckAt`、`lastSuccessAt`、`probeLatencyMs`、`consecutiveFailures`、`vpnAdminEnabled`）
-- `GET /state`：控制台全量快照（含 `qrImage` data URL、`qrVersion`、`qrExpiresAt`、`smsExpiresAt`、`sessionExpiredAlertAt`、`message`、`events`、`mailConfigured`、`mailTo` 等）
-- `POST /qr/refresh`：导航到门户登录页并勾选协议生成二维码（服务端按 IP 限流 6 次/分钟）
-- `POST /sms`：提交短信验证码 `{ "code": "123456" }`（仅允许在 `#/smsAuth` 页面填码；按 IP 限流 5 次/分钟）
+- `GET /status`：轻量状态（`state`、`lastCheckAt`、`lastSuccessAt`、`probeLatencyMs`、`consecutiveFailures`、`vpnAdminEnabled`、`driver`）
+- `GET /state`：控制台全量快照（含 `driver`、`qrImage` data URL、`qrVersion`、`qrExpiresAt`、`smsPhoneHint`、`smsExpiresAt`、`sessionExpiredAlertAt`、`smsAttemptsLeft`、`message`、`events` 等）
+- `POST /qr/refresh`：刷新登录二维码（纯协议模式重新走 `authConfig` 并生成钉钉二维码；按 IP 限流 6 次/分钟）
+- `POST /sms`：提交短信验证码 `{ "code": "123456" }`（按 IP 限流 5 次/分钟；错误次数超限时返回门户提示）
+- `POST /sms/resend`：重发短信验证码（纯协议模式，内部 55s 冷却 + 按 IP 限流 3 次/分钟）
 - `POST /test-mail`：发送测试邮件验证 SMTP 配置（按 IP 限流 3 次/5 分钟）
 
 所有接口响应带 `Cache-Control: no-store`；口令连续错误按 IP 限流，返回 429。
 
 ### 状态流与告警
 
-- 探针：每 60 秒经 `http://fuck-atrust:8888` 请求 `https://times.gzbdgc.com.cn:8099/`（默认 8s 超时，`maxRedirects: 0` 严格 2xx 才算成功），与页面轮询解耦；`browser_unavailable` 优先判定，隧道实测 200 时判 `logged_in`，隧道不通时登录页状态（扫码/短信/二维码过期）优先于 `session_expired`，连续失败 ≥3 次才发 `session_expired` 邮件
-- 页面状态：`qr_waiting`（待扫码）/ `sms_waiting`（待短信验证）/ `qr_expired`（二维码过期）/ `logged_in` / `session_expired` / `browser_unavailable`
-- 邮件告警：会话失效、二维码过期、短信验证超时（默认 10 分钟），以及 `session_expired -> logged_in` 的恢复通知；同类型告警按冷却时间去重
-- 页面轮询：前端按状态自动调整间隔（2–60s），页面隐藏时暂停
+- 页面状态：`qr_waiting`（待扫码，二维码由后端直接生成）/ `sms_waiting`（待短信验证）/ `logged_in` / `session_expired` / `qr_expired`（CDP 模式常见；纯协议模式会自动换码因此极少出现）/ `browser_unavailable`（仅 CDP 模式）
+- 邮件告警：会话失效、二维码过期（CDP 模式）、短信验证超时（默认 10 分钟），以及 `session_expired -> logged_in` 的恢复通知；同类型告警按冷却时间去重
+- 页面轮询：前端按状态自动调整间隔，页面隐藏时暂停
 
 ### 验证
 
@@ -187,15 +226,10 @@ curl -sS http://127.0.0.1:10016/api/vpn-admin/status
 # 快照（需要口令）
 curl -sS -H "X-VPN-Admin-Token: $VPN_ADMIN_TOKEN" http://127.0.0.1:10016/api/vpn-admin/state
 
-# CDP 桥内网可达（在 fuck-api 容器内；Chromium 拒绝非 IP/localhost 的 Host 头，需带 -H Host）
-docker compose exec fuck-api sh -lc "curl -sS -H 'Host: 127.0.0.1:55555' http://fuck-atrust:9222/json | head -c 200"
-
 # 测试邮件
 curl -sS -X POST -H "X-VPN-Admin-Token: $VPN_ADMIN_TOKEN" http://127.0.0.1:10016/api/vpn-admin/test-mail
 
-# 状态持久化文件
+# 状态与凭证持久化文件（宿主机）
 cat apps/api/data/vpn-admin/status.json
+ls -la apps/api/data/vpn-admin/client-data.json
 ```
-
-首次使用：启动容器后打开 `/vpn-admin`，输入 `VPN_ADMIN_TOKEN` → 页面显示二维码 → 钉钉扫码 → 页面出现短信验证码输入框 → 提交 → 状态变为「已登录」。二维码过期时点击「刷新二维码」；会话失效时点击「重新扫码登录」。VNC 登录仍作为兜底保留。
-
