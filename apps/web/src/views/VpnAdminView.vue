@@ -6,6 +6,7 @@ import {
   getVpnAdminSnapshot,
   getVpnAdminToken,
   refreshVpnAdminQr,
+  resendVpnAdminSms,
   sendVpnAdminTestMail,
   setVpnAdminToken,
   submitVpnAdminSms,
@@ -43,6 +44,8 @@ const isRefreshingQr = ref(false);
 const smsCode = ref('');
 const smsError = ref('');
 const isSubmittingSms = ref(false);
+const isResendingSms = ref(false);
+const lastSmsResendAt = ref(0);
 const mailBusy = ref(false);
 const mailTip = ref('');
 
@@ -66,9 +69,22 @@ function formatShortTime(iso: string | null | undefined): string {
   return new Date(ts).toLocaleString('zh-CN', { hour12: false });
 }
 
+const isProtocolDriver = computed(() => snapshot.value?.driver === 'protocol');
 const state = computed<VpnAdminState>(() => snapshot.value?.state ?? 'browser_unavailable');
 const stateMeta = computed(() => getVpnStateMeta(state.value));
-const mainTitle = computed(() => MAIN_TITLES[state.value] ?? 'VPN 状态');
+const mainTitle = computed(() => {
+  if (state.value === 'browser_unavailable' && isProtocolDriver.value) {
+    return '隧道未连接';
+  }
+  return MAIN_TITLES[state.value] ?? 'VPN 状态';
+});
+const smsResendCooldownLeft = computed(() => {
+  if (!isProtocolDriver.value) {
+    return 0;
+  }
+  const elapsed = now.value - lastSmsResendAt.value;
+  return Math.max(0, Math.ceil((55000 - elapsed) / 1000));
+});
 const stepIndex = computed(() => {
   if (state.value === 'sms_waiting') {
     return 2;
@@ -302,6 +318,29 @@ async function handleTestMail(): Promise<void> {
   }
 }
 
+async function handleResendSms(): Promise<void> {
+  if (isResendingSms.value || smsResendCooldownLeft.value > 0) {
+    return;
+  }
+  isResendingSms.value = true;
+  smsError.value = '';
+  try {
+    const result = await resendVpnAdminSms();
+    if (result.ok) {
+      lastSmsResendAt.value = Date.now();
+    } else {
+      smsError.value = result.message || '重发失败';
+    }
+    await fetchState();
+  } catch (error) {
+    if (!handleAuthFailure(error)) {
+      smsError.value = getErrorMessage(error, '重发验证码失败');
+    }
+  } finally {
+    isResendingSms.value = false;
+  }
+}
+
 function handleVisibilityChange(): void {
   if (document.hidden) {
     clearPollTimer();
@@ -455,7 +494,12 @@ onUnmounted(() => {
                 >
                   {{ isRefreshingQr ? '刷新中…' : '刷新二维码' }}
                 </button>
-                <button class="vpn-btn" type="button" @click="showVncHint = !showVncHint">
+                <button
+                  v-if="!isProtocolDriver"
+                  class="vpn-btn"
+                  type="button"
+                  @click="showVncHint = !showVncHint"
+                >
                   用 VNC 登录
                 </button>
               </div>
@@ -471,7 +515,9 @@ onUnmounted(() => {
               </span>
             </div>
             <p class="vpn-muted">
-              钉钉扫码已确认，门户已向绑定手机发送验证码，请尽快提交，超时需重新扫码。
+              钉钉扫码已确认，门户已向{{
+                isProtocolDriver && snapshot.smsPhoneHint ? `绑定手机 ${snapshot.smsPhoneHint}` : '绑定手机'
+              }}发送验证码，请尽快提交，超时需重新扫码。
             </p>
             <form class="vpn-sms__form" @submit.prevent="handleSubmitSms">
               <input
@@ -489,6 +535,15 @@ onUnmounted(() => {
             <p v-if="smsError" class="vpn-error">{{ smsError }}</p>
             <p v-else-if="snapshot.message" class="vpn-muted vpn-muted--small">{{ snapshot.message }}</p>
             <div class="vpn-actions">
+              <button
+                v-if="isProtocolDriver"
+                class="vpn-btn"
+                type="button"
+                :disabled="isResendingSms || smsResendCooldownLeft > 0"
+                @click="handleResendSms"
+              >
+                {{ smsResendCooldownLeft > 0 ? `重发短信 (${smsResendCooldownLeft}s)` : '重发短信' }}
+              </button>
               <button
                 class="vpn-btn"
                 type="button"
@@ -509,6 +564,7 @@ onUnmounted(() => {
           <div v-else-if="state === 'session_expired'" class="vpn-state vpn-state--danger">
             <p class="vpn-state__title">VPN 会话已失效</p>
             <p class="vpn-muted">工时接口连续探测失败，请重新扫码登录；失效时会按配置发送邮件提醒。</p>
+            <p v-if="snapshot.message" class="vpn-muted vpn-muted--small">{{ snapshot.message }}</p>
             <p v-if="sessionExpiredAlertText" class="vpn-muted vpn-muted--small">
               上次失效告警邮件发出：{{ sessionExpiredAlertText }}
             </p>
@@ -528,9 +584,15 @@ onUnmounted(() => {
           </div>
 
           <div v-else class="vpn-state vpn-state--muted">
-            <p class="vpn-state__title">无法连接 aTrust 浏览器</p>
+            <p class="vpn-state__title">
+              {{ isProtocolDriver ? '纯协议隧道不可用' : '无法连接 aTrust 浏览器' }}
+            </p>
             <p class="vpn-muted">
-              CDP 桥接不可达或浏览器页面不存在，请检查 fuck-atrust 与 fuck-atrust-cdp 容器。
+              {{
+                isProtocolDriver
+                  ? '纯协议隧道进程未就绪或 zju-connect 二进制缺失，请查看后端日志或重新扫码登录。'
+                  : 'CDP 桥接不可达或浏览器页面不存在，请检查 fuck-atrust 与 fuck-atrust-cdp 容器。'
+              }}
             </p>
             <div class="vpn-actions">
               <button
@@ -544,7 +606,7 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div v-if="showVncHint" class="vpn-hint">
+          <div v-if="showVncHint && !isProtocolDriver" class="vpn-hint">
             <p>本机执行 SSH 隧道，再用 VNC 客户端连接 127.0.0.1:5901：</p>
             <code>ssh -L 5901:127.0.0.1:5901 &lt;user&gt;@&lt;server&gt;</code>
             <code>open vnc://127.0.0.1:5901</code>
@@ -586,6 +648,10 @@ onUnmounted(() => {
               <div class="vpn-row">
                 <dt>探针延迟</dt>
                 <dd>{{ latencyText }}</dd>
+              </div>
+              <div class="vpn-row">
+                <dt>运行模式</dt>
+                <dd>{{ isProtocolDriver ? '纯协议 zju-connect' : '图形容器 CDP' }}</dd>
               </div>
               <div class="vpn-row">
                 <dt>邮件提醒</dt>

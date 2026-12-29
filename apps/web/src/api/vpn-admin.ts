@@ -21,11 +21,13 @@ export interface VpnAdminStatus {
   probeLatencyMs: number | null;
   consecutiveFailures: number;
   vpnAdminEnabled: boolean;
+  driver?: 'protocol' | 'cdp';
 }
 
 export interface VpnAdminSnapshot extends VpnAdminStatus {
   mailConfigured: boolean;
   mailTo: string | null;
+  smsPhoneHint?: string | null;
   qrImage: string | null;
   qrVersion: string | null;
   qrExpiresAt: string | null;
@@ -120,6 +122,14 @@ export function submitVpnAdminSms(code: string): Promise<VpnSmsSubmitResult> {
     '/sms',
     { method: 'POST', body: JSON.stringify({ code }) },
     25000,
+  );
+}
+
+export function resendVpnAdminSms(): Promise<{ ok: boolean; message: string | null }> {
+  return adminRequest<{ ok: boolean; message: string | null }>(
+    '/sms/resend',
+    { method: 'POST' },
+    20000,
   );
 }
 
