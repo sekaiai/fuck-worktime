@@ -171,6 +171,8 @@ docker compose -f docker-compose.cdp.yaml up -d
 
 - 若 OpenResty 装在宿主机或使用 `network_mode: host`：默认 `127.0.0.1:10016` 直接可用。
 - 若 OpenResty 是独立容器：把 upstream 改为 `host.docker.internal:10016`（Linux 需配网关/`extra_hosts`），或加入同一 compose 网络后改为 `fuck-api:10002`。
+- 当前 Compose 给同机独立 OpenResty 额外绑定 Docker 网关 `172.17.0.1:10016`；若没有这类代理，可删除该条端口映射。网关地址以宿主机实际 Docker 配置为准，不要改为 `0.0.0.0`。
+- 使用已有用户数据恢复部署时，可先在 `docker/.env` 设置 `SCHEDULE_ENABLED=false` 暂停后台定时任务；它不会修改用户保存的配置，也不会禁用手动接口。
 - 前端 `apps/web/dist` 需上传到容器内 root 指向的 `/usr/local/openresty/nginx/html`（或按实际 root 调整）。
 - HTTPS：在 443 server 中配置证书并反代同样 location，HTTP 8000 跳转 HTTPS；Basic Auth 取消 `my.conf` 中两行注释并用 `htpasswd` 生成密码文件。
 

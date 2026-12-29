@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConditionalModule, ConfigModule } from '@nestjs/config';
 
 import { HealthModule } from './health/health.module';
 import { DingtalkModule } from './dingtalk/dingtalk.module';
@@ -17,7 +17,7 @@ import { VpnAdminModule } from './vpn-admin/vpn-admin.module';
     DingtalkModule,
     PushModule,
     TimesheetModule,
-    VpnAdminModule,
+    ConditionalModule.registerWhen(VpnAdminModule, 'VPN_ADMIN_ENABLED'),
   ],
 })
 export class AppModule {}

@@ -36,9 +36,12 @@ services:
       # 邮件提醒只需发信账号与授权码；host/port/secure/收件人均使用内置默认值
       - MAIL_USER=${MAIL_USER:-am@logacg.com}
       - MAIL_PASS=${MAIL_PASS:-}
+      - SCHEDULE_ENABLED=${SCHEDULE_ENABLED:-true}
     ports:
       # 仅绑宿主机回环，外部统一经 OpenResty HTTPS 反代访问，避免绕过 HTTPS 直连
       - "127.0.0.1:10016:10002"
+      # 同机 OpenResty 容器通过 host.docker.internal (Docker 网关) 反代，仅开放给本机容器网络
+      - "172.17.0.1:10016:10002"
     logging:
       driver: local
       options:
