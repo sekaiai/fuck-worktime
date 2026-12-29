@@ -1,6 +1,32 @@
-version: '3.7'
-
 services:
+  fuck-atrust:
+    image: kenvix/docker-atrust-autologin:latest
+    container_name: fuck-atrust
+    restart: unless-stopped
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    sysctls:
+      - net.ipv4.conf.default.route_localnet=1
+    shm_size: 512m
+    environment:
+      - TZ=Asia/Shanghai
+      - URLWIN=1
+      - ATRUST_OPTS=--portal_address="https://117.187.5.139:44431" --login_timeout=1800
+      - "PASSWORD=${ATRUST_VNC_PASSWORD}"
+    volumes:
+      - ./atrust-data:/root
+    ports:
+      # VNC 与 HTTP 代理仅绑本机：VNC 经 SSH 隧道访问，代理供宿主机诊断
+      - "127.0.0.1:5901:5901"
+      - "127.0.0.1:8888:8888"
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   fuck-api:
     image: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/mcr.microsoft.com/playwright:v1.59.1-jammy
     container_name: fuck-api
@@ -14,5 +40,8 @@ services:
     environment:
       - NODE_ENV=production
       - TZ=Asia/Shanghai
+      - TIMES_PROXY_URL=http://fuck-atrust:8888
+    depends_on:
+      - fuck-atrust
     ports:
       - 10016:10002

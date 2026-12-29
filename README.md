@@ -52,6 +52,7 @@ cp apps/api/.env.example apps/api/.env
 | `PORT` | 后端监听端口，默认 `10002` |
 | `AI_API_URL` / `AI_API_KEY` / `AI_MODEL` | OpenAI 兼容 AI 服务，用于 AI 生成填报内容 |
 | `VAPID_SUBJECT` / `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | Web Push 推送必需；密钥对生成：`npx web-push generate-vapid-keys --json` |
+| `TIMES_PROXY_URL` | 可选。访问内网工时系统（`times.gzbdgc.com.cn`）的 HTTP 代理，如 `http://fuck-atrust:8888`；不配置则直连。配置后工时接口与 Playwright 浏览器均经该代理访问 |
 
 钉钉凭据、推送订阅等运行时数据存放于 `apps/api/data/user-config.json`（运行时生成，不纳入版本库）。
 
@@ -128,6 +129,14 @@ docker compose up -d
 
 - SPA 回退：`location / { try_files $uri /index.html; }`
 - 生产前端请求同源相对路径 `/api`，需将 `/api` 反向代理到后端容器（`10002`），配置参考 [docker/openresty/conf.d/my.conf](docker/openresty/conf.d/my.conf)
+
+### 6. VPN（aTrust 容器，访问内网工时系统必需）
+
+当前 `times.gzbdgc.com.cn:8099` 仅经 aTrust 零信任 VPN 可达。`docker/docker-compose.yaml` 已内置 `fuck-atrust` 服务（`kenvix/docker-atrust-autologin`），容器内提供 HTTP 代理 `8888`，`fuck-api` 通过 `TIMES_PROXY_URL=http://fuck-atrust:8888` 仅将工时相关请求走代理。
+
+- 首次登录需经 SSH 隧道 + VNC 完成钉钉扫码与短信验证码（`ssh -L 5901:127.0.0.1:5901 user@server`）
+- 镜像离线导入、`docker/.env` 配置、验证与重登步骤见 [docker/DEPLOY.md](docker/DEPLOY.md)
+- 不设置 `TIMES_PROXY_URL` 时后端行为与直连完全一致，可随时回滚
 
 ## 常用命令
 

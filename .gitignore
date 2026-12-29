@@ -13,3 +13,10 @@ apps/web/.env
 /.workbuddy
 /apps/api/data
 /api/data
+
+# 本地下载的 VPN 安装包与容器持久化数据
+/vpn/
+docker/atrust-data/
+
+# 部署环境变量
+docker/.env
