@@ -433,3 +433,18 @@ docker compose logs fuck-api | grep 工时上游代理   # 工时上游代理：
 - 验证：`pnpm build:api`、`pnpm build:web` 通过；本地与 aTrust 测试容器联调 `/status` 返回 `logged_in`、无 token 401、`/state` 返回快照、`/qr/refresh` 会话有效时保持 `logged_in`、`/sms` 格式校验 400、`/test-mail` 未配置时返回提示；前端用 mock 快照检查了桌面/移动端渲染
 - 待在服务器验证：真实短信验证码提交、二维码过期/会话失效的邮件送达、生产域名下 `/vpn-admin` 页面与 OpenResty 配置
 
+### 13.1 代码审查后的加固（2026-12-29 下午）
+
+针对当天上线前审查发现的问题已完成修复：
+
+1. **P0 CDP Host 头**：Chromium 拒绝非 IP/localhost 的 Host 头，`VPN_CDP_URL=http://fuck-atrust:9222` 直连会返回 500。`vpn-cdp.service.ts` 在 `/json` 请求和 WebSocket 握手中显式携带 `Host: 127.0.0.1:55555`；每条业务流程（读页/截图/刷码/交短信）复用单条 WebSocket 会话，结束后关闭。
+2. **只读无副作用 & 填码校验**：`readPageInfo` 不再自动点击任何 checkbox（勾选协议只在 `POST /qr/refresh` 的门户登录页执行）；`submitSms` 强制校验当前处于 `#/smsAuth` 且只填 `input.ix-input-inner`，读取页面 toast 错误文案，不再无条件判成功；截图与测距在同一会话内完成，失败/非扫码页清空 `qrCache` 不展示旧图。
+3. **状态机与探针解耦**：探针默认 60s 节奏（`VPN_PROBE_INTERVAL_SECONDS`），严格 2xx 且 `maxRedirects: 0`，不被前端 2s 轮询放大；优先级为 `browser_unavailable`（CDP 不可达）> `probe.ok`（`logged_in`）> 登录页状态 > 连续失败 ≥3 次 `session_expired`；`/state` 单飞去重共享刷新不排队积压；探针 agent 复用。
+4. **邮件冷却与重试**：按告警类型独立记录 `alertCooldowns`（成功送达后才记冷却，持久化于 `status.json`），发送中防重入，失败退避 5 分钟重试窗口；重试策略为初次失败后再重试 2 次（退避 2s/5s）；未配置 `MAIL_PASS` 仅按冷却记录 info 事件不产生错误事件；SMTP 测试邮件前端超时放宽到 60s。
+5. **限流与接口安全**：新增 `VpnRateLimitGuard`（鉴权后按 IP 限流：`/sms` 5/min、`/qr/refresh` 6/min、`/test-mail` 3/5min）；口令失败按 IP 限流（10 分钟 20 次后 429）；`VPN_ADMIN_TOKEN` 为默认占位 `change-me-admin-token` 视为未配置（503）；所有接口 `Cache-Control: no-store`；`TIMES_PROXY_URL` 日志脱敏；快照新增 `smsExpiresAt` 与 `sessionExpiredAlertAt`。
+6. **代理范围收敛**：`getBrowserProxy()` 增加 `bypass: .dingtalk.com,login.dingtalk.com,.alicdn.com,.mmstat.com`，钉钉扫码页与扫码轮询直连，仅 `times.gzbdgc.com.cn` 等工时请求经 VPN 代理（已用 Playwright 实测验证 bypass 生效）。
+7. **前端**：修复离开 `/vpn-admin` 后 `finally` 重启轮询的泄漏（`disposed` 标记 + `AbortController` 取消在途请求，且每次新拉取前 abort 上一轮）；补短信超时提醒倒计时、上次失效告警邮件时间、独立 `document.title` 与动态 `noindex` meta、二维码倒计时归零提示。
+8. **部署与文档**：compose 挂载改为 `${FUCK_API_HOST_DIR:-/home/fuck-working/apps/api}:/app`，`10016` 仅绑 `127.0.0.1`，`MAIL_USER` 默认 `am@logacg.com` 避免空串覆盖；`my.conf` 补齐 `/api/` 反代与 `/vpn-admin` noindex/Basic Auth 模板（HTTPS 证书路径需按服务器实际配置）；同步 `ARCHITECTURE.md`（含裸 JSON 响应例外说明）、`README.md`、`DEPLOY.md`、`apps/api/.env.example`。
+9. **已知残留限制**：kenvix 自带登录脚本 `is_logged()` 不识别 iwork 跳转，`--login_timeout=86400` 仅从启动锚点延后约 24h 的自动 `open_portal()`，未根除（彻底方案是自定义精简入口脚本，仅保留客户端+VNC+Chromium）；OpenResty 的 HTTPS 证书仍需在服务器配置。
+10. **测试**：修复 3 个因 `https-proxy-agent` 打包报 `Dynamic require of "net"` 的测试 stub，并同步修正 12/14 缓存/回退策略改动导致的 2 处陈旧断言；后端 5 个测试文件与前端 `vpn-admin-status` 5 个用例全部通过，`tsc --noEmit` 与 `vue-tsc --noEmit` 通过。
+

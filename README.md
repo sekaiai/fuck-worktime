@@ -52,7 +52,7 @@ cp apps/api/.env.example apps/api/.env
 | `PORT` | 后端监听端口，默认 `10002` |
 | `AI_API_URL` / `AI_API_KEY` / `AI_MODEL` | OpenAI 兼容 AI 服务，用于 AI 生成填报内容 |
 | `VAPID_SUBJECT` / `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | Web Push 推送必需；密钥对生成：`npx web-push generate-vapid-keys --json` |
-| `TIMES_PROXY_URL` | 可选。访问内网工时系统（`times.gzbdgc.com.cn`）的 HTTP 代理，如 `http://fuck-atrust:8888`；不配置则直连。配置后工时接口与 Playwright 浏览器均经该代理访问 |
+| `TIMES_PROXY_URL` | 可选。访问内网工时系统（`times.gzbdgc.com.cn`）的 HTTP 代理，如 `http://fuck-atrust:8888`；不配置则直连。配置后工时 axios 走代理，Playwright 仅工时域名走代理（`.dingtalk.com` 登录页与扫码直连） |
 
 钉钉凭据、推送订阅等运行时数据存放于 `apps/api/data/user-config.json`（运行时生成，不纳入版本库）。
 
@@ -120,15 +120,15 @@ docker compose up -d
 
 - 镜像：Playwright `v1.59.1-jammy`，启动命令 `node dist/main.js`
 - 固定环境：`NODE_ENV=production`、`TZ=Asia/Shanghai`
-- 端口映射：宿主 `10016` → 容器 `10002`
-- 注意：`docker-compose.yaml` 中的卷挂载路径需按你的部署目录调整
+- 端口映射：宿主 `127.0.0.1:10016` → 容器 `10002`（仅回环监听，外部经 OpenResty `/api` 反代）
+- 卷挂载：默认 `/home/fuck-working/apps/api` → `/app`，可用 `docker/.env` 的 `FUCK_API_HOST_DIR` 覆盖
 
 ### 5. 前端托管
 
 将 `apps/web/dist` 交由 Nginx / OpenResty 托管：
 
 - SPA 回退：`location / { try_files $uri /index.html; }`
-- 生产前端请求同源相对路径 `/api`，需将 `/api` 反向代理到后端容器（`10002`），配置参考 [docker/openresty/conf.d/my.conf](docker/openresty/conf.d/my.conf)
+- 生产前端请求同源相对路径 `/api`，需将 `/api` 反向代理到后端（默认 `http://127.0.0.1:10016`）；`/api/` 反代与 `/vpn-admin`（含 `noindex` 与可选 Basic Auth）配置已写入 [docker/openresty/conf.d/my.conf](docker/openresty/conf.d/my.conf)，请按证书配置 HTTPS
 
 ### 6. VPN（aTrust 容器，访问内网工时系统必需）
 

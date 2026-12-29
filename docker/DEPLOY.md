@@ -45,7 +45,7 @@ docker compose up -d
 
 ## VPN：aTrust 容器（访问内网工时系统必需）
 
-`times.gzbdgc.com.cn:8099` 仅经 aTrust 零信任 VPN 可达。Compose 中的 `fuck-atrust` 运行 aTrust 客户端并提供本地 HTTP 代理 `8888`；`fuck-api` 通过 `TIMES_PROXY_URL=http://fuck-atrust:8888` 让工时相关请求（`TimesClient`、`TimesheetService` 的 axios 以及 Playwright 浏览器）走该代理，AI 接口与 Web Push 仍直连。
+`times.gzbdgc.com.cn:8099` 仅经 aTrust 零信任 VPN 可达。Compose 中的 `fuck-atrust` 运行 aTrust 客户端并提供本地 HTTP 代理 `8888`；`fuck-api` 通过 `TIMES_PROXY_URL=http://fuck-atrust:8888` 让工时相关请求走该代理：`TimesClient`/`TimesheetService` 的 axios 走代理，Playwright 浏览器通过 `proxy.bypass` 仅让工时域名走代理（`.dingtalk.com` 登录二维码页与扫码轮询直连，不受 VPN 隧道抖动影响），AI 接口与 Web Push 仍直连。
 
 ### 前置条件
 
@@ -66,9 +66,12 @@ docker tag kenvix/docker-atrust-autologin:amd64 kenvix/docker-atrust-autologin:l
 
 ```bash
 ATRUST_VNC_PASSWORD=<强密码，仅用于 VNC>
+VPN_ADMIN_TOKEN=<强随机串，管理台口令，不能保留默认 change-me-admin-token>
 ```
 
-`ATRUST_VNC_PASSWORD` 会注入容器环境变量 `PASSWORD`（aTrustLogin 约定的 VNC 密码变量名）。登录为钉钉扫码 + 短信验证，无需在配置中保存 VPN 账号密码。
+- `ATRUST_VNC_PASSWORD` 会注入容器环境变量 `PASSWORD`（aTrustLogin 约定的 VNC 密码变量名）。登录为钉钉扫码 + 短信验证，无需在配置中保存 VPN 账号密码。
+- `VPN_ADMIN_TOKEN` 是 `/vpn-admin` 页面口令；未配置或仍为 `change-me-admin-token` 时管理接口返回 503。可用 `openssl rand -hex 24` 生成。
+- `fuck-api` 的卷挂载默认 `/home/fuck-working/apps/api:/app`（与本文件布局一致）。若部署在其他目录，在 `docker/.env` 设置 `FUCK_API_HOST_DIR=<你的 apps/api 绝对路径>`。
 
 ### 3. 首次登录（人工一次）
 
@@ -80,7 +83,9 @@ ssh -L 5901:127.0.0.1:5901 <user>@<server>
 # 另开终端（macOS）：open vnc://127.0.0.1:5901
 ```
 
-在 VNC 中的 Chromium 页面里：勾选 Terms of Use → 钉钉扫码 → 输入短信验证码，页面跳到 `iwork.gzbdgc.com.cn:32379` 即登录成功。`ATRUST_OPTS` 中 `--login_timeout=1800`，超时后需重新操作。登录态持久化在 `docker/atrust-data`（映射容器 `/root`）。
+在 VNC 中的 Chromium 页面里：勾选 Terms of Use → 钉钉扫码 → 输入短信验证码，页面跳到 `iwork.gzbdgc.com.cn:32379` 即登录成功。`ATRUST_OPTS` 中 `--login_timeout=86400`（放大到 24h 减少脚本重刷打断，但 kenvix 脚本从启动锚点计时且 `is_logged` 不识别 iwork 页，约每 24h 仍可能自动跳回一次门户登录页，属已知残留行为；掉线优先用 `/vpn-admin` 重新扫码）。登录态持久化在 `docker/atrust-data`（映射容器 `/root`）。
+
+> 首次部署建议直接用下文 `/vpn-admin` 网页完成扫码与短信登录，无需 SSH+VNC；VNC 作为兜底保留。
 
 ### 4. 验证
 
@@ -123,6 +128,16 @@ docker compose logs fuck-api | grep 工时上游代理
 - 管理员口令：`docker/.env` 的 `VPN_ADMIN_TOKEN`，页面首次打开时输入并保存在 `sessionStorage`，请求头 `X-VPN-Admin-Token`
 - 未配置 `VPN_ADMIN_TOKEN` 时管理接口返回 503；口令错误返回 401
 - 建议在 OpenResty 对 `/vpn-admin` 与 `/api/vpn-admin/` 再加一层 Basic Auth 与 HTTPS；不要将 CDP（9222）、VNC（5901）、代理（8888）暴露公网
+- 生产必须配置 HTTPS：管理员口令与二维码都经 HTTPS 传输；`fuck-api` 的 `10016` 只绑定宿主机 `127.0.0.1`，外部无法绕过 OpenResty 直连后端
+
+### OpenResty 配置（已内置在 `openresty/conf.d/my.conf`）
+
+仓库中的 `docker/openresty/conf.d/my.conf` 已包含：`/api/` 反向代理到 `fuck_api_backend`（默认 `http://127.0.0.1:10016`）、`location = /vpn-admin`（SPA 回退 + `X-Robots-Tag noindex` + 注释好的 Basic Auth）：
+
+- 若 OpenResty 装在宿主机或使用 `network_mode: host`：默认 `127.0.0.1:10016` 直接可用。
+- 若 OpenResty 是独立容器：把 upstream 改为 `host.docker.internal:10016`（Linux 需配网关/`extra_hosts`），或加入同一 compose 网络后改为 `fuck-api:10002`。
+- 前端 `apps/web/dist` 需上传到容器内 root 指向的 `/usr/local/openresty/nginx/html`（或按实际 root 调整）。
+- HTTPS：在 443 server 中配置证书并反代同样 location，HTTP 8000 跳转 HTTPS；Basic Auth 取消 `my.conf` 中两行注释并用 `htpasswd` 生成密码文件。
 
 ### 架构增量
 
@@ -149,14 +164,16 @@ docker compose logs fuck-api | grep 工时上游代理
 均位于 `/api/vpn-admin`，除 `GET /status`（免鉴权只读）外都要求 `X-VPN-Admin-Token`：
 
 - `GET /status`：轻量状态（`state`、`lastCheckAt`、`lastSuccessAt`、`probeLatencyMs`、`consecutiveFailures`、`vpnAdminEnabled`）
-- `GET /state`：控制台全量快照（含 `qrImage` data URL、`qrVersion`、`qrExpiresAt`、`message`、`events`、`mailConfigured`、`mailTo` 等）
-- `POST /qr/refresh`：导航到门户登录页并生成/刷新二维码
-- `POST /sms`：提交短信验证码 `{ "code": "123456" }`（每分钟最多 5 次）
-- `POST /test-mail`：发送测试邮件验证 SMTP 配置
+- `GET /state`：控制台全量快照（含 `qrImage` data URL、`qrVersion`、`qrExpiresAt`、`smsExpiresAt`、`sessionExpiredAlertAt`、`message`、`events`、`mailConfigured`、`mailTo` 等）
+- `POST /qr/refresh`：导航到门户登录页并勾选协议生成二维码（服务端按 IP 限流 6 次/分钟）
+- `POST /sms`：提交短信验证码 `{ "code": "123456" }`（仅允许在 `#/smsAuth` 页面填码；按 IP 限流 5 次/分钟）
+- `POST /test-mail`：发送测试邮件验证 SMTP 配置（按 IP 限流 3 次/5 分钟）
+
+所有接口响应带 `Cache-Control: no-store`；口令连续错误按 IP 限流，返回 429。
 
 ### 状态流与告警
 
-- 探针：每 60 秒经 `http://fuck-atrust:8888` 请求 `https://times.gzbdgc.com.cn:8099/`（10s 超时），连续失败 3 次判 `session_expired`
+- 探针：每 60 秒经 `http://fuck-atrust:8888` 请求 `https://times.gzbdgc.com.cn:8099/`（默认 8s 超时，`maxRedirects: 0` 严格 2xx 才算成功），与页面轮询解耦；`browser_unavailable` 优先判定，隧道实测 200 时判 `logged_in`，隧道不通时登录页状态（扫码/短信/二维码过期）优先于 `session_expired`，连续失败 ≥3 次才发 `session_expired` 邮件
 - 页面状态：`qr_waiting`（待扫码）/ `sms_waiting`（待短信验证）/ `qr_expired`（二维码过期）/ `logged_in` / `session_expired` / `browser_unavailable`
 - 邮件告警：会话失效、二维码过期、短信验证超时（默认 10 分钟），以及 `session_expired -> logged_in` 的恢复通知；同类型告警按冷却时间去重
 - 页面轮询：前端按状态自动调整间隔（2–60s），页面隐藏时暂停
@@ -170,8 +187,8 @@ curl -sS http://127.0.0.1:10016/api/vpn-admin/status
 # 快照（需要口令）
 curl -sS -H "X-VPN-Admin-Token: $VPN_ADMIN_TOKEN" http://127.0.0.1:10016/api/vpn-admin/state
 
-# CDP 桥内网可达（在 fuck-api 容器内）
-docker compose exec fuck-api sh -lc 'curl -sS http://fuck-atrust:9222/json | head -c 200'
+# CDP 桥内网可达（在 fuck-api 容器内；Chromium 拒绝非 IP/localhost 的 Host 头，需带 -H Host）
+docker compose exec fuck-api sh -lc "curl -sS -H 'Host: 127.0.0.1:55555' http://fuck-atrust:9222/json | head -c 200"
 
 # 测试邮件
 curl -sS -X POST -H "X-VPN-Admin-Token: $VPN_ADMIN_TOKEN" http://127.0.0.1:10016/api/vpn-admin/test-mail

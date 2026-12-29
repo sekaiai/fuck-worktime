@@ -46,7 +46,8 @@ services:
     working_dir: /app
     command: ["node", "dist/main.js"]
     volumes:
-      - /home/xueyang/code/fuck-working/apps/api:/app
+      # 默认与 docker/DEPLOY.md 布局 /home/fuck-working/apps/api 一致，可在 docker/.env 覆盖
+      - ${FUCK_API_HOST_DIR:-/home/fuck-working/apps/api}:/app
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
     environment:
@@ -63,9 +64,11 @@ services:
       - VPN_SMS_TIMEOUT_MINUTES=${VPN_SMS_TIMEOUT_MINUTES:-10}
       - VPN_QR_TTL_SECONDS=${VPN_QR_TTL_SECONDS:-120}
       # 邮件提醒只需发信账号与授权码；host/port/secure/收件人均使用内置默认值
-      - MAIL_USER=${MAIL_USER:-}
+      - MAIL_USER=${MAIL_USER:-am@logacg.com}
       - MAIL_PASS=${MAIL_PASS:-}
     depends_on:
       - fuck-atrust
+      - fuck-atrust-cdp
     ports:
-      - 10016:10002
+      # 仅绑宿主机回环，外部统一经 OpenResty HTTPS 反代访问，避免绕过 HTTPS 直连
+      - "127.0.0.1:10016:10002"
