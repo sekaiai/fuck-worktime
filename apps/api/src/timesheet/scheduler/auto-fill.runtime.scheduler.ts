@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import axios from 'axios';
 
@@ -39,10 +40,14 @@ export class AutoFillRuntimeScheduler {
     private readonly aiService: AiService,
     private readonly pushService: PushDeliveryService,
     private readonly dingtalkService: DingtalkService,
+    private readonly config: ConfigService,
   ) {}
 
   @Cron('0 * * * * *')
   async handleAutoFill(): Promise<void> {
+    if (this.config.get('SCHEDULE_ENABLED') === 'false') {
+      return;
+    }
     const configs = (await this.autoFillStore.getAll()).filter(
       (config) => config.enabled && !config.expired,
     );

@@ -47,29 +47,16 @@ export class AutoFillStore {
         return;
       }
 
-      const records = await this.dingtalkStore.readAll();
-
       for (const entry of legacyFiles) {
         try {
           const userId = entry.name.replace(/\.json$/i, '');
           const content = await fs.readFile(path.join(this.legacyDir, entry.name), 'utf-8');
           const config = JSON.parse(content) as AutoFillConfig;
-          const existing = records[userId];
-
-          records[userId] = {
-            userId,
-            token: existing?.token ?? '',
-            dingtalkCookies: existing?.dingtalkCookies ?? {},
-            updatedAt: existing?.updatedAt ?? new Date().toISOString(),
-            autoFill: config,
-            status: existing?.status ?? (existing?.token ? 'logged_in' : 'expired'),
-          };
+          await this.dingtalkStore.setAutoFill({ ...config, userId }, true);
         } catch (error) {
           this.logger.error(`迁移旧版自动填报文件 ${entry.name} 失败`, error);
         }
       }
-
-      await this.dingtalkStore.writeAll(records);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         this.logger.error('迁移旧版自动填报配置失败', error);
