@@ -130,8 +130,8 @@ docker compose logs fuck-api | grep -E "工时上游代理|zju-connect"
 
 ### 5. 运维与故障处理
 
-- **探针节奏**：默认每 60s 探测 `https://times.gzbdgc.com.cn:8099/`（`maxRedirects: 0` 严格 2xx 才算成功）；探测失败结果仅缓存 10s，以便隧道恢复后快速翻绿。连续失败 ≥3 次判 `session_expired` 并按冷却发送邮件。
-- **探针/代理优先级**：隧道实测 200 时恒判 `logged_in`（即使登录页残留）；隧道不通时短信阶段优先于 `session_expired`。
+- **后台监控**：VPN 管理服务独立每 10 分钟探测一次 `https://times.gzbdgc.com.cn:8099/`（`maxRedirects: 0` 严格 2xx 才算成功），不受 `SCHEDULE_ENABLED=false` 影响；页面/状态接口仍按探针缓存（成功 60s、失败 10s）刷新。当前隧道 SID 被 zju-connect 日志明确拒绝或探针返回认证失效（401/403/3xx）时立即判 `session_expired` 并告警；普通超时/连接错误先等待 `VPN_PROBE_RETRY_SECONDS`（默认 30 秒）复查一次，仍失败才判 `browser_unavailable` 并按连接异常告警，不会误判为会话失效。若持久化的 `logged_in` 状态超过 20 分钟未成功探测，状态接口也会按陈旧数据处理并报告 `browser_unavailable`（`probeStale: true`）。
+- **探针/代理优先级**：隧道实测 200 时优先判 `logged_in`（即使登录页残留），但当前隧道日志已确认 SID 被拒绝时仍判 `session_expired`；隧道不通且尚未确认 SID 失效时，短信阶段优先于 `session_expired`。
 - **短信安全限制**：门户对错误验证码有次数限制（例如 10 次），连续输错达到上限会被作废，需点「重新扫码」。
 - **日志**：`zju-connect` 子进程的 stdout/stderr 直接汇入 `fuck-api` 日志（前缀 `[zju-connect]`），受 Docker `local` logging 10MB×3 滚动限制，不会写爆磁盘。启动初期出现的 `aTrust anti-MITM request nonce mismatch` 在 zju-connect v1.3.1 中为非致命日志，随后 `Already logged in` 正常建隧道即可忽略。
 - **端口说明**：`10881`/`11081` 仅绑定在 `fuck-api` 容器内 `127.0.0.1`，宿主机与外网均无法直连；诊断时请用 `docker compose exec fuck-api ...`。
@@ -172,7 +172,7 @@ docker compose -f docker-compose.cdp.yaml up -d
 - 若 OpenResty 装在宿主机或使用 `network_mode: host`：默认 `127.0.0.1:10016` 直接可用。
 - 若 OpenResty 是独立容器：把 upstream 改为 `host.docker.internal:10016`（Linux 需配网关/`extra_hosts`），或加入同一 compose 网络后改为 `fuck-api:10002`。
 - 当前 Compose 给同机独立 OpenResty 额外绑定 Docker 网关 `172.17.0.1:10016`；若没有这类代理，可删除该条端口映射。网关地址以宿主机实际 Docker 配置为准，不要改为 `0.0.0.0`。
-- 使用已有用户数据恢复部署时，可先在 `docker/.env` 设置 `SCHEDULE_ENABLED=false` 暂停后台定时任务；它不会修改用户保存的配置，也不会禁用手动接口。
+- 使用已有用户数据恢复部署时，可先在 `docker/.env` 设置 `SCHEDULE_ENABLED=false` 暂停自动填报与钉钉业务 Cron；它不会修改用户保存的配置，也不会禁用手动接口。VPN 后台监控不受该开关影响，仍每 10 分钟检查一次隧道。
 - 前端 `apps/web/dist` 需上传到容器内 root 指向的 `/usr/local/openresty/nginx/html`（或按实际 root 调整）。
 - HTTPS：在 443 server 中配置证书并反代同样 location，HTTP 8000 跳转 HTTPS；Basic Auth 取消 `my.conf` 中两行注释并用 `htpasswd` 生成密码文件。
 
@@ -181,7 +181,7 @@ docker compose -f docker-compose.cdp.yaml up -d
 - 后端模块 `apps/api/src/vpn-admin/`：
   - `vpn-protocol.service.ts`（默认）：纯 HTTP 钉钉扫码/短信认证链 + HMAC-SHA256 `reportEnv` 签名 + `zju-connect` 子进程守护（异常退出指数退避重启、最多 8 次后等待人工处理）；
   - `vpn-cdp.service.ts`：仅 `VPN_DRIVER=cdp` 回退模式启用；
-  - `vpn-probe.service.ts`：工时站点探针（成功缓存 60s、失败缓存 10s，单飞合并）；
+  - `vpn-probe.service.ts`：工时站点探针（成功缓存 60s、失败缓存 10s，单飞合并）；普通超时/连接失败先等待 `VPN_PROBE_RETRY_SECONDS`（默认 30s）复查一次，仍失败发送连接异常告警；只有明确 SID 失效或认证跳转才判会话失效；
   - 状态持久化：`apps/api/data/vpn-admin/status.json`；凭证持久化：`apps/api/data/vpn-admin/client-data.json` 与设备标识 `protocol-device.json`。
 - `main.ts` 启用了 `app.enableShutdownHooks()`，后端收到 `SIGTERM`（如 `docker stop`）时会先停止子进程 `zju-connect` 再退出，不留孤儿进程。
 
@@ -200,6 +200,8 @@ docker compose -f docker-compose.cdp.yaml up -d
 | `VPN_PROTOCOL_HTTP_BIND` / `VPN_PROTOCOL_SOCKS_BIND` | 隧道本地代理监听地址，默认 `127.0.0.1:10881` / `127.0.0.1:11081`（仅回环，不映射宿主） |
 | `VPN_PROBE_PROXY` | 探针代理，留空自动跟随 `TIMES_PROXY_URL` / 纯协议默认代理 |
 | `VPN_PROBE_INTERVAL_SECONDS` / `VPN_PROBE_TIMEOUT_MS` | 探针节奏（成功缓存 60s、失败缓存 10s）与单次超时，默认 `60` / `8000` |
+| `VPN_PROBE_RETRY_SECONDS` | 普通探针失败后的单次复查间隔，默认 `30` 秒；确认 SID 无效不受此延迟限制 |
+| `SCHEDULE_ENABLED` | `false` 时暂停自动填报与钉钉业务 Cron，手动接口仍可用；VPN 后台监控固定每 10 分钟运行 |
 | `MAIL_USER` | 发信账号（默认 `am@logacg.com`），收件人也默认同此账号 |
 | `MAIL_PASS` | QQ 邮箱授权码；留空则禁用邮件，不影响探针与页面 |
 | （内置默认） | SMTP 固定为 `smtp.qq.com:587`、`secure=false`，无需配置 |
@@ -223,8 +225,8 @@ docker compose -f docker-compose.cdp.yaml up -d
 
 ### 状态流与告警
 
-- 页面状态：`qr_waiting`（待扫码，二维码由后端直接生成）/ `sms_waiting`（待短信验证）/ `logged_in` / `session_expired` / `qr_expired`（CDP 模式常见；纯协议模式会自动换码因此极少出现）/ `browser_unavailable`（仅 CDP 模式）
-- 邮件告警：会话失效、二维码过期（CDP 模式）、短信验证超时（默认 10 分钟），以及 `session_expired -> logged_in` 的恢复通知；同类型告警按冷却时间去重
+- 页面状态：`qr_waiting`（待扫码，二维码由后端直接生成）/ `sms_waiting`（待短信验证）/ `logged_in` / `session_expired` / `qr_expired`（CDP 模式常见；纯协议模式会自动换码因此极少出现）/ `browser_unavailable`（CDP 浏览器不可达，或纯协议模式确认连接异常/探针状态陈旧）
+- 邮件告警：当前隧道 SID 确认无效立即发送会话失效；普通探测超时/连接异常等待约 30 秒复查，仍失败发送连接异常（不误报会话失效）；另含二维码过期（CDP 模式）、短信验证超时（默认 10 分钟），以及 `session_expired`/`browser_unavailable` 恢复到 `logged_in` 时的恢复通知。同类型告警在发送中互斥并按冷却时间（默认 6 小时）去重，发送失败 5 分钟后可重试
 - 页面轮询：前端按状态自动调整间隔，页面隐藏时暂停
 
 ### 验证

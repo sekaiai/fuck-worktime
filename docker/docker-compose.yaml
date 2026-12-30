@@ -29,6 +29,7 @@ services:
       - VPN_ADMIN_TOKEN=${VPN_ADMIN_TOKEN}
       - VPN_PORTAL_URL=${VPN_PORTAL_URL:-https://117.187.5.139:44431}
       - VPN_PROBE_URL=${VPN_PROBE_URL:-https://times.gzbdgc.com.cn:8099/}
+      - VPN_PROBE_RETRY_SECONDS=${VPN_PROBE_RETRY_SECONDS:-30}
       - VPN_CONSOLE_URL=${VPN_CONSOLE_URL:-}
       - VPN_ALERT_COOLDOWN_HOURS=${VPN_ALERT_COOLDOWN_HOURS:-6}
       - VPN_SMS_TIMEOUT_MINUTES=${VPN_SMS_TIMEOUT_MINUTES:-10}
@@ -36,6 +37,7 @@ services:
       # 邮件提醒只需发信账号与授权码；host/port/secure/收件人均使用内置默认值
       - MAIL_USER=${MAIL_USER:-am@logacg.com}
       - MAIL_PASS=${MAIL_PASS:-}
+      # 仅控制自动填报与钉钉业务 Cron；VPN 后台监控固定每 10 分钟运行
       - SCHEDULE_ENABLED=${SCHEDULE_ENABLED:-true}
     ports:
       # 仅绑宿主机回环，外部统一经 OpenResty HTTPS 反代访问，避免绕过 HTTPS 直连

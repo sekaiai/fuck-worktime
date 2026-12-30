@@ -175,6 +175,7 @@ docker compose logs -f fuck-api
 当前 `times.gzbdgc.com.cn:8099` 仅经 aTrust 零信任 VPN 可达。默认采用**纯协议方案**（`VPN_DRIVER=protocol`）：后端内嵌运行单个 Go 二进制 [zju-connect](https://github.com/mythologyli/zju-connect)（RSS 约 15MB、空闲 CPU ≈ 0），在 `fuck-api` 内提供本地 HTTP 代理 `127.0.0.1:10881`，`TIMES_PROXY_URL` 指向该代理，**不再需要** kenvix 图形容器（Electron/VNC/Chromium，约 476MB+）或 CDP 桥。
 
 - 登录管理页 `/vpn-admin`：后端纯 HTTP 完成钉钉二维码生成/轮询（过期自动换码）、票据交换、HMAC 签名 `reportEnv` 与认证链；进入短信环节后**自动发送验证码**到门户绑定手机（页面展示脱敏手机号与「重发短信」按钮，无需人工先点发送），前端只需展示二维码与提交短信验证码；验证通过后自动拉起隧道并等待代理就绪再做一次探针确认
+- 后台监控固定每 10 分钟运行，不受 `SCHEDULE_ENABLED=false` 影响（该开关只暂停自动填报与钉钉业务 Cron）；当前隧道 SID 被明确拒绝时立即告警，普通超时先按 `VPN_PROBE_RETRY_SECONDS`（默认 30 秒）复查一次，仍失败按连接异常告警而不会误判会话失效
 - 会话凭证持久化在 `apps/api/data/vpn-admin/client-data.json`（0600），后端或容器重启后自动复用 `sid` 恢复隧道，无需重新扫码；`zju-connect` 异常退出按 5s→60s 退避自动重启（上限 8 次）；跨天门户会话过期后需重新扫码+短信
 - 完整认证链时序、协议细节与实测数据见 [.trae/documents/VPN_ADMIN_CONSOLE_PLAN.md](.trae/documents/VPN_ADMIN_CONSOLE_PLAN.md) 第 14 节
 - 管理页使用独立口令 `VPN_ADMIN_TOKEN`（不能为默认占位值），VPN 失效、短信超时会发送邮件提醒（`MAIL_USER` / `MAIL_PASS`）
