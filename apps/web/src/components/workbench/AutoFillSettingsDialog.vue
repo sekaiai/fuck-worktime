@@ -105,77 +105,79 @@ function onCancelDisable(): void {
             <button type="button" class="afd-close" aria-label="关闭" @click="onClose">✕</button>
           </header>
 
-          <section v-if="autoFillConfig" class="afd-overview">
-            <dl class="afd-overview__grid">
-              <div v-for="item in autoOverviewItems" :key="item.label" class="afd-overview__item">
-                <dt>{{ item.label }}</dt>
-                <dd>{{ item.value }}</dd>
+          <div class="afd-body">
+            <section v-if="autoFillConfig" class="afd-overview">
+              <dl class="afd-overview__grid">
+                <div v-for="item in autoOverviewItems" :key="item.label" class="afd-overview__item">
+                  <dt>{{ item.label }}</dt>
+                  <dd>{{ item.value }}</dd>
+                </div>
+              </dl>
+              <p v-if="autoFillExecutionText" class="afd-overview__exec">
+                最近执行：{{ autoFillExecutionText }}
+              </p>
+            </section>
+
+            <form class="afd-form" @submit.prevent>
+              <label class="afd-field">
+                <span>项目</span>
+                <select :value="autoProjectId" @change="onProjectChange">
+                  <option value="">选择项目</option>
+                  <option v-for="project in projects" :key="project.id" :value="project.id">
+                    {{ project.title }}
+                  </option>
+                </select>
+              </label>
+
+              <label class="afd-field">
+                <span>一级工时类型</span>
+                <select :value="autoWorkTypeGroupId" @change="onWorkTypeGroupChange">
+                  <option value="">选择一级工时类型</option>
+                  <option v-for="group in autoWorkTypeGroups" :key="group.id" :value="group.id">
+                    {{ group.name }}
+                  </option>
+                </select>
+              </label>
+
+              <label class="afd-field">
+                <span>二级工时类型</span>
+                <select :value="autoItemId" :disabled="!autoWorkTypeGroupId" @change="onItemChange">
+                  <option value="">选择二级工时类型</option>
+                  <option v-for="workType in autoAvailableWorkTypes" :key="workType.id" :value="workType.id">
+                    {{ workType.name }}
+                  </option>
+                </select>
+              </label>
+
+              <label class="afd-field">
+                <span>每日工时</span>
+                <input type="number" min="0.5" step="0.5" :value="autoHours" @input="onHoursInput" />
+              </label>
+
+              <label class="afd-field afd-field--full">
+                <span>工作内容</span>
+                <textarea
+                  rows="3"
+                  placeholder="例如：完成工作台重构与联调"
+                  :value="autoWork"
+                  @input="onWorkInput"
+                ></textarea>
+              </label>
+
+              <label class="afd-field">
+                <span>填报时间</span>
+                <input type="time" :value="autoReportTime" @input="onReportTimeInput" />
+              </label>
+
+              <div class="afd-field">
+                <span>截止日期</span>
+                <div class="afd-deadline">
+                  <input type="date" :value="autoDeadline" @input="onDeadlineInput" />
+                  <button type="button" class="afd-clear" @click.stop.prevent="onClearDeadline">清空</button>
+                </div>
               </div>
-            </dl>
-            <p v-if="autoFillExecutionText" class="afd-overview__exec">
-              最近执行：{{ autoFillExecutionText }}
-            </p>
-          </section>
-
-          <form class="afd-form" @submit.prevent>
-            <label class="afd-field">
-              <span>项目</span>
-              <select :value="autoProjectId" @change="onProjectChange">
-                <option value="">选择项目</option>
-                <option v-for="project in projects" :key="project.id" :value="project.id">
-                  {{ project.title }}
-                </option>
-              </select>
-            </label>
-
-            <label class="afd-field">
-              <span>一级工时类型</span>
-              <select :value="autoWorkTypeGroupId" @change="onWorkTypeGroupChange">
-                <option value="">选择一级工时类型</option>
-                <option v-for="group in autoWorkTypeGroups" :key="group.id" :value="group.id">
-                  {{ group.name }}
-                </option>
-              </select>
-            </label>
-
-            <label class="afd-field">
-              <span>二级工时类型</span>
-              <select :value="autoItemId" :disabled="!autoWorkTypeGroupId" @change="onItemChange">
-                <option value="">选择二级工时类型</option>
-                <option v-for="workType in autoAvailableWorkTypes" :key="workType.id" :value="workType.id">
-                  {{ workType.name }}
-                </option>
-              </select>
-            </label>
-
-            <label class="afd-field">
-              <span>每日工时</span>
-              <input type="number" min="0.5" step="0.5" :value="autoHours" @input="onHoursInput" />
-            </label>
-
-            <label class="afd-field afd-field--full">
-              <span>工作内容</span>
-              <textarea
-                rows="3"
-                placeholder="例如：完成工作台重构与联调"
-                :value="autoWork"
-                @input="onWorkInput"
-              ></textarea>
-            </label>
-
-            <label class="afd-field">
-              <span>填报时间</span>
-              <input type="time" :value="autoReportTime" @input="onReportTimeInput" />
-            </label>
-
-            <div class="afd-field">
-              <span>截止日期</span>
-              <div class="afd-deadline">
-                <input type="date" :value="autoDeadline" @input="onDeadlineInput" />
-                <button type="button" class="afd-clear" @click.stop.prevent="onClearDeadline">清空</button>
-              </div>
-            </div>
-          </form>
+            </form>
+          </div>
 
           <footer class="afd-actions">
             <button type="button" class="afd-save" :disabled="isAutoFillSaving" @click="onSave">
@@ -229,17 +231,32 @@ function onCancelDisable(): void {
 }
 
 .afd-panel {
-  display: grid;
-  gap: 1rem;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   width: 100%;
   max-width: 480px;
-  max-height: 86dvh;
-  overflow-y: auto;
-  padding: 1.2rem 1.2rem 1.1rem;
+  max-height: 100%;
+  max-height: min(100%, 86dvh);
+  overflow: hidden;
   background: var(--color-bg-panel);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-float);
+}
+
+.afd-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 0.25rem 1.2rem;
+}
+
+.afd-header,
+.afd-actions {
+  flex-shrink: 0;
+  padding-inline: 1.2rem;
 }
 
 @media (max-width: 640px) {
@@ -250,7 +267,7 @@ function onCancelDisable(): void {
 
   .afd-panel {
     max-width: none;
-    max-height: 92dvh;
+    max-height: min(100%, 92dvh);
     border-right: 0;
     border-bottom: 0;
     border-left: 0;
@@ -263,6 +280,7 @@ function onCancelDisable(): void {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
+  padding-block: 1.2rem 0.75rem;
 }
 
 .afd-title {
@@ -293,6 +311,7 @@ function onCancelDisable(): void {
 .afd-overview {
   display: grid;
   gap: 0.6rem;
+  margin-bottom: 1rem;
   padding: 0.85rem 0.95rem;
   background: var(--color-bg-soft);
   border: 1px solid var(--color-border);
@@ -377,6 +396,12 @@ function onCancelDisable(): void {
   .afd-form {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .afd-field select,
+  .afd-field input,
+  .afd-field textarea {
+    font-size: 16px;
+  }
 }
 
 .afd-deadline {
@@ -413,6 +438,13 @@ function onCancelDisable(): void {
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 0.6rem;
+  padding-block: 0.75rem 1.1rem;
+}
+
+@media (max-width: 640px) {
+  .afd-actions {
+    padding-bottom: calc(1.1rem + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 .afd-save {
