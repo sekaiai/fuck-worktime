@@ -14,6 +14,7 @@ import {
   type VpnAdminState,
 } from '../api/vpn-admin';
 import { ApiError, getErrorMessage } from '../api/request';
+import VpnAdminUsers from '../components/VpnAdminUsers.vue';
 import {
   formatClock,
   formatLatency,
@@ -396,7 +397,7 @@ onUnmounted(() => {
       <div class="vpn-gate__card">
         <p class="vpn-eyebrow">VPN Ops</p>
         <h1 class="vpn-title">VPN 登录控制台</h1>
-        <p class="vpn-muted">独立运维入口，请输入管理员口令后查看登录状态与二维码。</p>
+        <p class="vpn-muted">独立运维入口，请输入管理员口令后查看 VPN 状态和管理用户。</p>
         <form class="vpn-gate__form" @submit.prevent="submitToken">
           <label class="vpn-field">
             <span>管理员口令</span>
@@ -685,6 +686,8 @@ onUnmounted(() => {
           </section>
         </aside>
       </div>
+
+      <VpnAdminUsers @auth-failure="handleAuthFailure" />
     </template>
   </main>
 </template>

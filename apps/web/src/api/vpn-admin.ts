@@ -1,4 +1,4 @@
-import { apiRequest, unwrapApiData } from './request';
+import { ApiError, apiRequest, unwrapApiData } from './request';
 
 export type VpnAdminState =
   | 'qr_waiting'
@@ -49,6 +49,18 @@ export interface VpnTestMailResult {
   message: string;
 }
 
+export interface VpnAdminUser {
+  userId: string;
+  nickname: string;
+  department: string;
+  phone: string;
+  status: 'logged_in' | 'expired' | 'refreshing';
+  disabled: boolean;
+  updatedAt: string;
+}
+
+export type VpnAdminUserAction = 'force_relogin' | 'disable' | 'enable';
+
 const TOKEN_KEY = 'vpnAdminToken';
 
 export function getVpnAdminToken(): string {
@@ -79,6 +91,7 @@ async function adminRequest<T>(
   path: string,
   init: RequestInit = {},
   timeoutMs = 15000,
+  request: (path: string, init: RequestInit) => Promise<unknown> = apiRequest<T>,
 ): Promise<T> {
   const headers = new Headers(init.headers);
   const token = getVpnAdminToken();
@@ -97,7 +110,7 @@ async function adminRequest<T>(
   }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await apiRequest<T>(`/vpn-admin${path}`, {
+    const response = await request(`/vpn-admin${path}`, {
       ...init,
       headers,
       signal: controller.signal,
@@ -135,4 +148,52 @@ export function resendVpnAdminSms(): Promise<{ ok: boolean; message: string | nu
 
 export function sendVpnAdminTestMail(): Promise<VpnTestMailResult> {
   return adminRequest<VpnTestMailResult>('/test-mail', { method: 'POST' }, 60000);
+}
+
+async function requestUsers(path: string, init: RequestInit): Promise<unknown> {
+  const headers = new Headers(init.headers);
+  if (init.body) headers.set('Content-Type', 'application/json');
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, { ...init, headers });
+  } catch (error) {
+    if (init.signal?.aborted) throw new ApiError('请求超时，请稍后重试。', undefined, 'TIMEOUT');
+    throw error;
+  }
+  if (response.status === 401) {
+    throw new ApiError('管理员口令错误或已失效，请重新输入', 401);
+  }
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message = payload?.message;
+    throw new ApiError(typeof message === 'string' ? message : `请求失败（${response.status}）`, response.status);
+  }
+  if (payload === null) throw new ApiError('响应解析失败，请稍后重试。', response.status);
+  return payload;
+}
+
+export function getVpnAdminUsers(signal?: AbortSignal): Promise<VpnAdminUser[]> {
+  return adminRequest<VpnAdminUser[]>('/users', { cache: 'no-store', signal }, 15000, requestUsers);
+}
+
+export function updateVpnAdminUser(
+  userId: string,
+  action: VpnAdminUserAction,
+  signal?: AbortSignal,
+): Promise<{ ok: true }> {
+  return adminRequest<{ ok: true }>(
+    `/users/${encodeURIComponent(userId)}`,
+    { method: 'PATCH', body: JSON.stringify({ action }), signal },
+    15000,
+    requestUsers,
+  );
+}
+
+export function deleteVpnAdminUser(userId: string, signal?: AbortSignal): Promise<{ ok: true }> {
+  return adminRequest<{ ok: true }>(
+    `/users/${encodeURIComponent(userId)}`,
+    { method: 'DELETE', signal },
+    15000,
+    requestUsers,
+  );
 }
