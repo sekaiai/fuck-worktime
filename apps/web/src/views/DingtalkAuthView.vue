@@ -1,89 +1,41 @@
-<script setup lang="ts">
-import { computed, onMounted, onUnmounted, shallowRef } from 'vue';
-import { storeToRefs } from 'pinia';
+<script lang="ts">
+import { computed, onMounted, onUnmounted, shallowRef, type Ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
-import { getQrcode, pollStatus } from '../api/dingtalk-client';
+import {
+  getQrcode,
+  pollStatus,
+  type LoginStatusResult,
+  type QrcodeResult,
+} from '../api/dingtalk-client';
 import { getErrorMessage } from '../api/request';
 import { useIsMobile } from '../composables/useIsMobile';
 import { useAuthStore } from '../stores/auth';
 
-type LoginStatus = 'loading' | 'waiting' | 'success' | 'timeout' | 'error';
+type LoginStatus =
+  | 'loading'
+  | 'waiting'
+  | 'scanned'
+  | 'processing'
+  | 'hydrating'
+  | 'timeout'
+  | 'error'
+  | 'disabled';
 
-const router = useRouter();
-const route = useRoute();
-const authStore = useAuthStore();
-const { isLoading } = storeToRefs(authStore);
-const isMobile = useIsMobile();
-
-const qrcode = shallowRef('');
-const taskId = shallowRef('');
-// 手机号登录已停用：输入框与 submitPhoneLogin 一并注释，恢复时还原
-// const phone = shallowRef('');
-const status = shallowRef<LoginStatus>('loading');
-const loginState = shallowRef<'qrcode' | 'auto_login'>('qrcode');
-const message = shallowRef('');
-let pollTimer: number | null = null;
-
-const isExpired = computed(() => route.query.reason === 'expired');
-
-const heroTitle = computed(() =>
-  isExpired.value ? '登录信息已失效' : '云上工时系统，非官方。',
-);
-
-const heroCopy = computed(() =>
-  '主要功能是AI填补、自动填报。这玩意儿只是为了方便我自己填报用的，我不会收集你的任何信息，拿来也没用。',
-);
-
-const cardTitle = '扫码登录';
-
-const statusLabel = computed(() => {
-  if (status.value === 'loading') {
-    return '准备中';
-  }
-  if (status.value === 'waiting') {
-    return loginState.value === 'auto_login' ? '自动恢复' : '等待处理';
-  }
-  if (status.value === 'success') {
-    return '已通过';
-  }
-  if (status.value === 'timeout') {
-    return '已过期';
-  }
-  return '异常';
-});
-
-const hintText = computed(() => {
-  if (isLoading.value || status.value === 'success') {
-    return '登录成功，正在恢复用户信息。';
-  }
-
-  if (status.value === 'waiting') {
-    if (loginState.value === 'auto_login') {
-      return '系统正在复用当前钉钉登录状态，授权成功后会自动跳转。';
-    }
-    return isMobile.value
-      ? '长按保存上方二维码图片，在钉钉中长按识别（或扫一扫 → 相册选图），确认后回到本页等待自动跳转。'
-      : '请使用钉钉扫码完成授权，成功后会自动恢复数据。';
-  }
-
-  if (status.value === 'timeout') {
-    return '二维码已过期，请刷新后重试。';
-  }
-
-  if (status.value === 'error') {
-    return message.value || '登录失败，请稍后重试。';
-  }
-
-  return message.value || '如页面停滞，可手动刷新二维码重试。';
-});
-
-function clearTimer(): void {
-  if (pollTimer !== null) {
-    window.clearInterval(pollTimer);
-    pollTimer = null;
-  }
+interface QrLoginDependencies {
+  route: { query: Record<string, unknown> };
+  router: { replace(path: string): Promise<unknown> | void };
+  authStore: Pick<ReturnType<typeof useAuthStore>, 'hydrateUser'>;
+  isMobile: Ref<boolean>;
+  getQrcode: () => Promise<QrcodeResult>;
+  pollStatus: (taskId: string) => Promise<LoginStatusResult>;
+  getErrorMessage: (error: unknown, fallback: string) => string;
 }
+
+type PollingStatus = 'waiting' | 'scanned' | 'processing';
+
+const POLL_INTERVAL_MS = 2000;
+const DISABLED_MESSAGE = '当前钉钉账号已停用，请联系管理员。';
 
 /**
  * redirect 必须是站内路径，避免开放重定向（例如 `//evil.com` 或 `https://evil.com`）。
@@ -99,86 +51,318 @@ function resolveSafeRedirect(raw: unknown): string {
   return raw;
 }
 
-async function finishLogin(targetUserId: string): Promise<void> {
-  const result = await authStore.hydrateUser(targetUserId);
-  if (result.ok) {
-    const redirect = resolveSafeRedirect(route.query.redirect);
-    await router.replace(redirect);
-    return;
+export function createQrLoginController(deps: QrLoginDependencies) {
+  const qrcode = shallowRef('');
+  const status = shallowRef<LoginStatus>(
+    deps.route.query.reason === 'disabled' ? 'disabled' : 'loading',
+  );
+  const loginState = shallowRef<'qrcode' | 'auto_login'>('qrcode');
+  const message = shallowRef('');
+  const retryTarget = shallowRef<'poll' | 'hydrate' | null>(null);
+  const isPolling = shallowRef(false);
+
+  let taskId = '';
+  let approvedUserId = '';
+  let lastPollStatus: PollingStatus = 'waiting';
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  let generation = 0;
+  const isBusy = computed(() => status.value === 'processing' || status.value === 'hydrating');
+  const showOverlay = computed(
+    () =>
+      isBusy.value ||
+      (status.value === 'error' && retryTarget.value === 'hydrate') ||
+      (status.value === 'error' &&
+        retryTarget.value === 'poll' &&
+        lastPollStatus === 'processing'),
+  );
+  const showQr = computed(
+    () =>
+      Boolean(qrcode.value) &&
+      (status.value === 'waiting' ||
+        status.value === 'scanned' ||
+        (status.value === 'error' &&
+          retryTarget.value === 'poll' &&
+          lastPollStatus !== 'processing')),
+  );
+  const isPrimaryDisabled = computed(
+    () =>
+      status.value === 'loading' ||
+      isBusy.value ||
+      status.value === 'disabled' ||
+      isPolling.value,
+  );
+
+  const statusLabel = computed(() => ({
+    loading: '准备中',
+    waiting: loginState.value === 'auto_login' ? '自动恢复' : '等待扫码',
+    scanned: '已扫码',
+    processing: '处理中',
+    hydrating: '确认登录',
+    timeout: '已过期',
+    disabled: '已停用',
+    error: '异常',
+  })[status.value]);
+
+  const primaryLabel = computed(() => {
+    if (status.value === 'disabled') return '账号已停用';
+    if (status.value === 'loading') return '处理中...';
+    if (retryTarget.value === 'poll') {
+      return isPolling.value ? '查询中...' : '重试查询';
+    }
+    if (retryTarget.value === 'hydrate') return '重试确认';
+    if (isBusy.value) return '处理中...';
+    return '刷新二维码';
+  });
+
+  const hintText = computed(() => {
+    if (retryTarget.value === 'poll') {
+      return `${message.value || '查询登录状态失败。'}登录任务已保留，请重试查询，无需重新扫码。`;
+    }
+    if (retryTarget.value === 'hydrate') {
+      return `${message.value || '暂时无法完成登录。'}请重试确认用户信息，无需重新扫码。`;
+    }
+    if (showOverlay.value) return '请勿刷新页面或重复扫码。';
+    if (status.value === 'scanned') {
+      return '请在钉钉中确认授权，确认后会自动继续。';
+    }
+    if (status.value === 'waiting') {
+      if (loginState.value === 'auto_login') {
+        return '正在复用当前钉钉登录状态，请稍候。';
+      }
+      return deps.isMobile.value
+        ? '长按保存上方二维码图片，在钉钉中长按识别（或扫一扫 → 相册选图），确认后回到本页等待自动跳转。'
+        : '请使用钉钉扫码完成授权，成功后会自动恢复数据。';
+    }
+    return '';
+  });
+
+  const emptyStateText = computed(() => {
+    if (status.value === 'loading') return '正在获取二维码...';
+    if (status.value === 'disabled') return DISABLED_MESSAGE;
+    if (loginState.value === 'auto_login' && status.value === 'waiting') {
+      return '正在自动完成授权...';
+    }
+    return message.value || '二维码暂不可用。';
+  });
+
+  function clearTimer(): void {
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
   }
 
-  status.value = 'error';
-  message.value =
-    result.status === 'expired' || result.status === 'refreshing'
-      ? '登录信息已失效，请在网页端重新登录。'
-      : '获取用户信息失败，请重新登录。';
-}
+  function finishTask(nextStatus: 'timeout' | 'error' | 'disabled', nextMessage = ''): void {
+    clearTimer();
+    qrcode.value = '';
+    taskId = '';
+    approvedUserId = '';
+    retryTarget.value = null;
+    status.value = nextStatus;
+    message.value = nextMessage;
+  }
 
-/**
- * 轮询上限：约 3 分钟（90 次 × 2 秒），与后端扫码等待窗口（TIMEOUT_MS）对齐，
- * 避免后端持续返回 waiting 时无限轮询。
- */
-const MAX_POLL_ATTEMPTS = 90;
-const POLL_INTERVAL_MS = 2000;
+  function scheduleNextPoll(version: number): void {
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      void pollOnce(version);
+    }, POLL_INTERVAL_MS);
+  }
 
-async function startPolling(): Promise<void> {
-  clearTimer();
-  let attempts = 0;
-  pollTimer = window.setInterval(async () => {
-    if (!taskId.value) {
+  async function finishLogin(version: number): Promise<void> {
+    status.value = 'hydrating';
+    retryTarget.value = null;
+    let result: {
+      ok: boolean;
+      status: string;
+      userId: string | null;
+    };
+    try {
+      result = await deps.authStore.hydrateUser(approvedUserId);
+    } catch {
+      result = { ok: false, status: 'error', userId: approvedUserId };
+    }
+    if (version !== generation) return;
+
+    if (result.ok) {
+      try {
+        await deps.router.replace(resolveSafeRedirect(deps.route.query.redirect));
+        return;
+      } catch {
+        if (version !== generation) return;
+      }
+    } else if (result.status === 'disabled') {
+      return finishTask('disabled');
+    } else if (result.status === 'expired' || result.status === 'refreshing') {
+      return finishTask('timeout', '登录信息已失效，请重新扫码登录。');
+    } else if (result.status !== 'error') {
+      return finishTask('error', '获取用户信息失败，请重新扫码登录。');
+    }
+
+    status.value = 'error';
+    retryTarget.value = 'hydrate';
+    message.value = '暂时无法完成登录。';
+  }
+
+  async function pollOnce(version: number): Promise<void> {
+    if (version !== generation || !taskId || isPolling.value) return;
+    isPolling.value = true;
+    let result: LoginStatusResult;
+    try {
+      result = await deps.pollStatus(taskId);
+    } catch (error) {
+      if (version === generation) {
+        status.value = 'error';
+        retryTarget.value = 'poll';
+        message.value = deps.getErrorMessage(error, '查询登录状态失败。');
+      }
+      return;
+    } finally {
+      if (version === generation) isPolling.value = false;
+    }
+    if (version !== generation) return;
+    retryTarget.value = null;
+
+    if (result.status === 'waiting' || result.status === 'scanned' || result.status === 'processing') {
+      if (lastPollStatus !== 'processing') lastPollStatus = result.status;
+      status.value = lastPollStatus;
+      if (status.value === 'processing') qrcode.value = '';
+      scheduleNextPoll(version);
       return;
     }
 
-    attempts += 1;
-    if (attempts > MAX_POLL_ATTEMPTS) {
-      clearTimer();
-      status.value = 'timeout';
-      message.value = '登录等待超时，请刷新二维码后重试。';
+    if (result.status === 'success') {
+      if (!result.userId) {
+        return finishTask('error', '登录响应缺少用户信息，请重新扫码。');
+      }
+      approvedUserId = result.userId;
+      qrcode.value = '';
+      await finishLogin(version);
       return;
     }
+    if (result.status === 'disabled') return finishTask('disabled');
+    if (result.status === 'timeout' || result.status === 'not_found') {
+      return finishTask('timeout', '二维码已过期，请刷新后重新扫码。');
+    }
+    finishTask('error', '钉钉登录失败，请稍后重试。');
+  }
+
+  async function loadQrcode(): Promise<void> {
+    if (status.value === 'disabled') return;
+    const version = ++generation;
+    clearTimer();
+    status.value = 'loading';
+    message.value = '';
+    qrcode.value = '';
+    taskId = '';
+    retryTarget.value = null;
+    approvedUserId = '';
+    lastPollStatus = 'waiting';
 
     try {
-      const result = await pollStatus(taskId.value);
-      if (result.status === 'success' && result.userId) {
-        clearTimer();
-        status.value = 'success';
-        await finishLogin(result.userId);
-      } else if (result.status === 'timeout' || result.status === 'not_found') {
-        clearTimer();
-        status.value = 'timeout';
-        message.value = '二维码已过期，请刷新后重新扫码。';
-      } else if (result.status === 'error') {
-        clearTimer();
-        status.value = 'error';
-        message.value = '钉钉登录失败，请稍后重试。';
-      }
+      const result = await deps.getQrcode();
+      if (version !== generation) return;
+      taskId = result.taskId;
+      qrcode.value = result.qrcode;
+      loginState.value = result.loginState;
+      status.value = 'waiting';
+      scheduleNextPoll(version);
     } catch (error) {
-      status.value = 'error';
-      message.value = getErrorMessage(error, '查询登录状态失败。');
-      clearTimer();
+      if (version === generation) {
+        finishTask('error', deps.getErrorMessage(error, '获取二维码失败。'));
+      }
     }
-  }, POLL_INTERVAL_MS);
-}
-
-async function loadQrcode(): Promise<void> {
-  clearTimer();
-  status.value = 'loading';
-  message.value = '';
-  qrcode.value = '';
-  loginState.value = 'qrcode';
-
-  try {
-    const result = await getQrcode();
-    taskId.value = result.taskId;
-    qrcode.value = result.qrcode;
-    loginState.value = result.loginState;
-    status.value = 'waiting';
-    await startPolling();
-  } catch (error) {
-    status.value = 'error';
-    message.value = getErrorMessage(error, '获取二维码失败。');
   }
+
+  async function handlePrimaryAction(): Promise<void> {
+    if (isPrimaryDisabled.value) return;
+    if (retryTarget.value === 'poll') {
+      return pollOnce(generation);
+    }
+    if (retryTarget.value === 'hydrate') {
+      return finishLogin(generation);
+    }
+    return loadQrcode();
+  }
+
+  return {
+    qrcode,
+    status,
+    loginState,
+    showQr,
+    showOverlay,
+    retryTarget,
+    overlayTitle: computed(() => {
+      if (status.value === 'error' && retryTarget.value === 'poll') return '连接暂时中断';
+      if (status.value === 'error' && retryTarget.value === 'hydrate') return '需要重试确认';
+      if (status.value === 'hydrating') return '授权已通过，正在确认登录';
+      return '正在处理授权';
+    }),
+    overlayText: computed(() => {
+      if (status.value === 'error' && retryTarget.value === 'poll') {
+        return `${message.value || '查询登录状态失败。'}请重试查询当前任务。`;
+      }
+      if (status.value === 'error' && retryTarget.value === 'hydrate') {
+        return '请重试确认用户信息，无需重新扫码。';
+      }
+      return '请勿刷新页面或重复扫码。';
+    }),
+    isPrimaryDisabled,
+    statusLabel,
+    primaryLabel,
+    hintText,
+    emptyStateText,
+    handlePrimaryAction,
+    start: () => (status.value === 'loading' ? loadQrcode() : Promise.resolve()),
+    stop: () => {
+      generation += 1;
+      isPolling.value = false;
+      clearTimer();
+    },
+  };
 }
+</script>
+
+<script setup lang="ts">
+const router = useRouter();
+const route = useRoute();
+const authStore = useAuthStore();
+const isMobile = useIsMobile();
+const heroTitle = computed(() =>
+  route.query.reason === 'expired' ? '登录信息已失效' : '云上工时系统，非官方。',
+);
+const heroCopy =
+  '主要功能是AI填补、自动填报。这玩意儿只是为了方便我自己填报用的，我不会收集你的任何信息，拿来也没用。';
+const cardTitle = '扫码登录';
+
+// 手机号登录已停用：输入框与 submitPhoneLogin 一并注释，恢复时还原
+// const phone = shallowRef('');
+
+const {
+  qrcode,
+  status,
+  showQr,
+  showOverlay,
+  retryTarget,
+  overlayTitle,
+  overlayText,
+  isPrimaryDisabled,
+  statusLabel,
+  primaryLabel,
+  hintText,
+  emptyStateText,
+  handlePrimaryAction,
+  start,
+  stop,
+} = createQrLoginController({
+  route,
+  router,
+  authStore,
+  isMobile,
+  getQrcode,
+  pollStatus,
+  getErrorMessage,
+});
 
 // 手机号登录已停用：登录页不再提供手机号入口，恢复时取消注释本函数与模板中的表单区块。
 // async function submitPhoneLogin(): Promise<void> {
@@ -210,11 +394,11 @@ async function loadQrcode(): Promise<void> {
 // }
 
 onMounted(() => {
-  void loadQrcode();
+  start();
 });
 
 onUnmounted(() => {
-  clearTimer();
+  stop();
 });
 </script>
 
@@ -231,28 +415,32 @@ onUnmounted(() => {
         <div>
           <h2 class="login-card__title">{{ cardTitle }}</h2>
         </div>
-        <span v-if="statusLabel" class="login-card__badge" :class="`is-${status}`">{{ statusLabel }}</span>
+        <span class="login-card__badge" :class="`is-${status}`" role="status">{{ statusLabel }}</span>
       </div>
 
       <!-- 扫码区（两端共用）：桌面端用钉钉扫一扫，手机端保存图片后长按识别 -->
       <div class="login-card__frame">
-        <div v-if="status === 'loading'" class="login-card__state">正在获取二维码...</div>
-        <img v-else-if="qrcode" :src="`data:image/png;base64,${qrcode}`" alt="钉钉登录二维码" />
-        <div v-else-if="loginState === 'auto_login' && status === 'waiting'" class="login-card__state">
-          检测到已登录状态，正在自动完成授权...
-        </div>
-        <div v-else class="login-card__state">{{ message || '二维码暂不可用。' }}</div>
+        <img v-if="showQr" :src="`data:image/png;base64,${qrcode}`" alt="钉钉登录二维码" />
+        <template v-else-if="showOverlay">
+          <div class="login-card__qr-obscured" aria-hidden="true"></div>
+          <div class="login-card__overlay" role="status">
+            <span v-if="!retryTarget" class="login-card__spinner" aria-hidden="true"></span>
+            <strong>{{ overlayTitle }}</strong>
+            <span>{{ overlayText }}</span>
+          </div>
+        </template>
+        <div v-else class="login-card__state" role="status">{{ emptyStateText }}</div>
       </div>
 
-      <p class="login-card__hint">{{ hintText }}</p>
+      <p v-if="hintText && !showOverlay" class="login-card__hint">{{ hintText }}</p>
 
       <button
         class="login-card__button"
         type="button"
-        :disabled="status === 'loading'"
-        @click="loadQrcode"
+        :disabled="isPrimaryDisabled"
+        @click="handlePrimaryAction"
       >
-        {{ status === 'loading' ? '处理中...' : '刷新二维码' }}
+        {{ primaryLabel }}
       </button>
 
       <div v-if="isMobile" class="login-card__form">
@@ -388,15 +576,26 @@ onUnmounted(() => {
   text-transform: uppercase;
 }
 
-.login-card__badge.is-success {
-  background: rgba(31, 157, 99, 0.12);
-  color: var(--color-success);
+.login-card__badge.is-processing,
+.login-card__badge.is-hydrating,
+.login-card__badge.is-scanned {
+  background: rgba(52, 110, 245, 0.12);
+  color: var(--color-primary);
 }
 
-.login-card__badge.is-error,
-.login-card__badge.is-timeout {
+.login-card__badge.is-error {
   background: rgba(220, 76, 66, 0.12);
   color: var(--color-danger);
+}
+
+.login-card__badge.is-timeout {
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+}
+
+.login-card__badge.is-disabled {
+  background: rgba(100, 116, 139, 0.14);
+  color: var(--color-text-secondary);
 }
 
 .login-card__form {
@@ -443,6 +642,8 @@ onUnmounted(() => {
 }
 
 .login-card__frame {
+  position: relative;
+  isolation: isolate;
   width: min(100%, 310px);
   aspect-ratio: 1;
   margin: 0 auto;
@@ -485,6 +686,74 @@ onUnmounted(() => {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+.login-card__qr-obscured {
+  width: 100%;
+  height: 100%;
+  background:
+    repeating-linear-gradient(0deg, rgba(100, 116, 139, 0.18) 0 10px, transparent 10px 20px),
+    repeating-linear-gradient(90deg, rgba(100, 116, 139, 0.18) 0 10px, transparent 10px 20px),
+    var(--color-bg-soft);
+  filter: blur(8px);
+  opacity: 0.75;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.login-card__overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  padding: 1.25rem;
+  border-radius: inherit;
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(8px);
+  color: var(--color-text-primary);
+  text-align: center;
+  pointer-events: all;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.login-card__overlay strong {
+  font-size: 1.05rem;
+}
+
+.login-card__overlay span {
+  color: var(--color-text-secondary);
+  font-size: 0.86rem;
+  line-height: 1.6;
+}
+
+.login-card__spinner {
+  box-sizing: border-box;
+  width: 2.1rem;
+  height: 2.1rem;
+  border: 3px solid rgba(52, 110, 245, 0.2);
+  border-top-color: var(--color-primary);
+  border-radius: 50%;
+  animation: qr-spin 800ms linear infinite;
+}
+
+@keyframes qr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-card__spinner {
+    animation: none;
+  }
 }
 
 .login-card__state,

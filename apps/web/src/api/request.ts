@@ -170,6 +170,9 @@ export async function apiRequest<T>(
     tokenExpiredHandler?.();
     throw new ApiError(payload.msg || '登录已失效，请重新登录', 401, 'TOKEN_EXPIRED');
   }
+  if ('code' in payload && payload.code === 403) {
+    throw new ApiError(payload.msg || '账号已停用，请联系管理员。', 403, 'ACCOUNT_DISABLED');
+  }
 
   return payload as ApiEnvelope<T>;
 }

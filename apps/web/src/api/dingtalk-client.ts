@@ -1,4 +1,4 @@
-import { apiRequest, timeoutSignal } from './request';
+import { ApiError, apiRequest, timeoutSignal } from './request';
 
 export interface QrcodeResult {
   taskId: string;
@@ -7,7 +7,15 @@ export interface QrcodeResult {
 }
 
 export interface LoginStatusResult {
-  status: 'waiting' | 'success' | 'timeout' | 'error' | 'not_found';
+  status:
+    | 'waiting'
+    | 'scanned'
+    | 'processing'
+    | 'success'
+    | 'disabled'
+    | 'timeout'
+    | 'error'
+    | 'not_found';
   userId?: string | null;
   token?: string | null;
 }
@@ -32,6 +40,10 @@ export async function getQrcode(): Promise<QrcodeResult> {
     loginState?: 'qrcode' | 'auto_login';
   }>('/dingtalk/qrcode', { signal: timeoutSignal(LOGIN_FLOW_TIMEOUT_MS) });
 
+  if (response.code !== 200 || !response.data?.taskId) {
+    throw new ApiError(response.msg || '获取二维码失败。', response.code);
+  }
+
   return {
     taskId: response.data.taskId,
     qrcode: response.data.qrcode ?? response.data.qrcodeBase64 ?? '',
@@ -43,6 +55,9 @@ export async function pollStatus(taskId: string): Promise<LoginStatusResult> {
   const response = await apiRequest<LoginStatusResult>(
     `/dingtalk/status?taskId=${encodeURIComponent(taskId)}`,
   );
+  if (response.code !== 200 || !response.data?.status) {
+    throw new ApiError(response.msg || '查询登录状态失败。', response.code);
+  }
   return response.data;
 }
 

@@ -13,7 +13,7 @@ import { ApiError, clearAuthToken, setAuthRequestGate, setAuthToken, setTokenExp
 import type { UserInfo } from '../types/user';
 import { clearSessionCache, getLocalStorage, removeLocalStorage, setLocalStorage } from '../utils/cache';
 
-type HydrateStatus = UserLoginStatus | 'not_found' | 'error';
+type HydrateStatus = UserLoginStatus | 'not_found' | 'disabled' | 'error';
 
 interface HydrateResult {
   ok: boolean;
@@ -109,6 +109,10 @@ export const useAuthStore = defineStore('auth', () => {
         const response = await getUserByUserId(targetUserId);
         return finalizeHydration(response.data);
       } catch (error) {
+        if (error instanceof ApiError && error.code === 'ACCOUNT_DISABLED') {
+          clearSession();
+          return { ok: false, status: 'disabled', userId: targetUserId };
+        }
         if (error instanceof ApiError && error.code === 'TOKEN_EXPIRED') {
           clearSession();
           redirectToLogin('expired');
@@ -186,6 +190,12 @@ export const useAuthStore = defineStore('auth', () => {
         return false;
       }
 
+      if (result.status === 'disabled') {
+        clearSession();
+        redirectToLogin('disabled');
+        return false;
+      }
+
       if (result.status === 'refreshing') {
         clearSession();
         redirectToLogin('expired');
@@ -220,7 +230,7 @@ export const useAuthStore = defineStore('auth', () => {
     removeLocalStorage('userId');
   }
 
-  function redirectToLogin(reason: 'required' | 'expired' = 'required'): void {
+  function redirectToLogin(reason: 'required' | 'expired' | 'disabled' = 'required'): void {
     restoreError.value = '';
     void router.push({
       name: 'dingtalk-login',
