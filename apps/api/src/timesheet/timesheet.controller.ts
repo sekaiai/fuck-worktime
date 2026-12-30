@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, Post, Put, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
 
 import { ProjectDto } from './dto/project.dto';
 import { ReportBatchDto } from './dto/report-batch.dto';
@@ -13,8 +13,10 @@ import { AutoFillStore } from './scheduler/auto-fill.store';
 import { AutoFillRuntimeScheduler } from './scheduler/auto-fill.runtime.scheduler';
 import type { AutoFillConfig } from './scheduler/auto-fill.types';
 import { TimesheetService } from './timesheet.service';
+import { TimesheetAuthGuard } from './timesheet-auth.guard';
 
 @Controller('timesheet')
+@UseGuards(TimesheetAuthGuard)
 export class TimesheetController {
   private readonly defaultReportTime = '17:00';
 

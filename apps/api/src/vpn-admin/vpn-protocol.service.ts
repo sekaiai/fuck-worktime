@@ -28,6 +28,7 @@ export interface VpnProtocolSessionInfo {
   message: string | null;
   tunnelPid: number | null;
   tunnelRunning: boolean;
+  tunnelSidInvalid: boolean;
 }
 
 export interface VpnProtocolSmsResult {
@@ -63,6 +64,11 @@ const QR_POLL_INTERVAL_MS = 1_800;
 const QR_AUTO_REFRESH_MS = 105_000;
 const SMS_RESEND_MIN_INTERVAL_MS = 55_000;
 const MAX_AUTH_CHAIN_STEPS = 8;
+const SID_REJECTION = /(?:\b(?:invalid|expired)\s+sid\b|\bsid\s+(?:is\s+)?(?:invalid|expired)\b|(?:Login error|VPN client setup error): login method is nil, but user is not logged in\s*$)/i;
+
+export function isTunnelSidRejection(line: string): boolean {
+  return SID_REJECTION.test(line);
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -166,6 +172,8 @@ export class VpnProtocolService implements OnModuleInit, OnModuleDestroy {
   private pollTimer: NodeJS.Timeout | null = null;
   private tunnelProc: ChildProcess | null = null;
   private tunnelGeneration = 0;
+  private tunnelSidInvalid = false;
+  private readonly sidInvalidListeners = new Set<() => void>();
   private tunnelRestartAttempts = 0;
   private tunnelRestartTimer: NodeJS.Timeout | null = null;
 
@@ -188,6 +196,7 @@ export class VpnProtocolService implements OnModuleInit, OnModuleDestroy {
     this.tunnelGeneration += 1;
     this.stopTunnelProcess(this.tunnelProc);
     this.tunnelProc = null;
+    this.sidInvalidListeners.clear();
   }
 
   get dataDir(): string {
@@ -259,6 +268,19 @@ export class VpnProtocolService implements OnModuleInit, OnModuleDestroy {
     return this.tunnelProc !== null && this.tunnelProc.exitCode === null && !this.tunnelProc.killed;
   }
 
+  getTunnelGeneration(): number {
+    return this.tunnelGeneration;
+  }
+
+  isTunnelSidInvalid(): boolean {
+    return this.tunnelSidInvalid;
+  }
+
+  onTunnelSidInvalid(listener: () => void): () => void {
+    this.sidInvalidListeners.add(listener);
+    return () => this.sidInvalidListeners.delete(listener);
+  }
+
   getSessionInfo(): VpnProtocolSessionInfo {
     return {
       kind: this.kind,
@@ -273,6 +295,7 @@ export class VpnProtocolService implements OnModuleInit, OnModuleDestroy {
       message: this.message,
       tunnelPid: this.isTunnelRunning() ? (this.tunnelProc?.pid ?? null) : null,
       tunnelRunning: this.isTunnelRunning(),
+      tunnelSidInvalid: this.tunnelSidInvalid,
     };
   }
 
@@ -997,7 +1020,7 @@ export class VpnProtocolService implements OnModuleInit, OnModuleDestroy {
   }
 
   startTunnelFromSavedData(): void {
-    if (!isVpnProtocolDriver() || !this.hasSavedClientData() || this.isTunnelRunning()) {
+    if (!isVpnProtocolDriver() || this.tunnelSidInvalid || !this.hasSavedClientData() || this.isTunnelRunning()) {
       return;
     }
     if (this.tunnelRestartTimer) {
@@ -1038,30 +1061,52 @@ export class VpnProtocolService implements OnModuleInit, OnModuleDestroy {
 
     const gen = ++this.tunnelGeneration;
     this.tunnelProc = child;
-    let buffer = '';
-    const onData = (chunk: Buffer): void => {
-      buffer += chunk.toString('utf8');
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() || '';
-      for (const line of lines) {
-        if (line.trim()) {
-          this.logger.log(`[zju-connect] ${line}`);
+    const handleLine = (line: string): void => {
+      if (!line.trim() || gen !== this.tunnelGeneration || this.tunnelProc !== child) {
+        return;
+      }
+      if (isTunnelSidRejection(line)) {
+        if (!this.tunnelSidInvalid) {
+          this.tunnelSidInvalid = true;
+          this.logger.warn('zju-connect 当前会话 SID 已被拒绝，等待重新登录');
+          for (const listener of this.sidInvalidListeners) {
+            listener();
+          }
+          this.stopTunnelProcess(child);
         }
+      } else {
+        this.logger.log(`[zju-connect] ${line}`);
       }
     };
-    child.stdout?.on('data', onData);
-    child.stderr?.on('data', onData);
+    for (const stream of [child.stdout, child.stderr]) {
+      let buffer = '';
+      stream?.setEncoding('utf8');
+      stream?.on('data', (chunk: string) => {
+        const lines = (buffer + chunk).split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          handleLine(line);
+        }
+      });
+      stream?.on('end', () => handleLine(buffer));
+    }
     child.on('error', (error) => {
+      if (gen !== this.tunnelGeneration || this.tunnelProc !== child) {
+        return;
+      }
       this.logger.error(`zju-connect 进程错误：${describeError(error)}`);
       this.message = `隧道进程异常：${describeError(error)}`;
     });
-    child.on('exit', (code, signal) => {
+    child.on('close', (code, signal) => {
       this.logger.warn(`zju-connect 退出 code=${code} signal=${signal ?? ''}`);
       if (gen !== this.tunnelGeneration) {
         return;
       }
       if (this.tunnelProc === child) {
         this.tunnelProc = null;
+      }
+      if (this.tunnelSidInvalid) {
+        return;
       }
       if (this.kind !== 'logged_in') {
         this.kind = 'error';
@@ -1072,7 +1117,7 @@ export class VpnProtocolService implements OnModuleInit, OnModuleDestroy {
   }
 
   private scheduleTunnelRestart(): void {
-    if (this.tunnelRestartTimer || !this.hasSavedClientData()) {
+    if (this.tunnelSidInvalid || this.tunnelRestartTimer || !this.hasSavedClientData()) {
       return;
     }
     if (this.tunnelRestartAttempts >= 8) {
@@ -1090,6 +1135,7 @@ export class VpnProtocolService implements OnModuleInit, OnModuleDestroy {
 
   restartTunnel(): void {
     this.tunnelGeneration += 1;
+    this.tunnelSidInvalid = false;
     this.stopTunnelProcess(this.tunnelProc);
     this.tunnelProc = null;
     this.startTunnelFromSavedData();

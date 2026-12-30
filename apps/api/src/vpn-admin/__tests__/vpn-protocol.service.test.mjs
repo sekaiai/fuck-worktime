@@ -39,10 +39,10 @@ const bundle = await build({
   stdin: {
     contents: `
       export * from './api/src/vpn-admin/vpn-protocol.service.ts';
-      export { VpnAdminService } from './api/src/vpn-admin/vpn-admin.service.ts';
+      export { VpnAdminService, classifyProbeFailure, VPN_MONITOR_INTERVAL_MS } from './api/src/vpn-admin/vpn-admin.service.ts';
       export { getVpnDriver, getTimesProxyUrl } from './api/src/common/times-proxy.ts';
     `,
-    resolveDir: new URL('../../../..', import.meta.url).pathname,
+    resolveDir: fileURLToPath(new URL('../../../..', import.meta.url)),
     sourcefile: 'vpn-protocol-test-entry.ts',
     loader: 'ts',
   },
@@ -51,7 +51,7 @@ const bundle = await build({
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const outFile = join(tmpdir(), `vpn-protocol-test-${process.pid}.cjs`);
 writeFileSync(outFile, bundle.outputFiles[0].text);
@@ -63,6 +63,8 @@ function withEnv(patch, fn) {
     'TIMES_PROXY_URL',
     'VPN_PROTOCOL_HTTP_BIND',
     'VPN_ADMIN_TOKEN',
+    'VPN_PROBE_RETRY_SECONDS',
+    'SCHEDULE_ENABLED',
   ];
   const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   for (const k of keys) delete process.env[k];
@@ -75,6 +77,97 @@ function withEnv(patch, fn) {
         else process.env[k] = prev[k];
       }
     });
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(predicate, timeoutMs = 500) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await sleep(5);
+  }
+  assert.equal(predicate(), true, 'condition not reached before timeout');
+}
+
+function createMonitoringHarness({
+  initial = {},
+  probeResults = [{ ok: false, statusCode: null, latencyMs: 8000, error: 'timeout of 8000ms exceeded', errorCode: 'ECONNABORTED' }],
+  protocolInfo = {},
+  sidInvalid = false,
+} = {}) {
+  const mails = [];
+  const saves = [];
+  const probeCalls = [];
+  let sequence = 0;
+  const store = {
+    load: async () => ({ state: undefined, existed: false }),
+    save: async (state) => {
+      saves.push(JSON.parse(JSON.stringify(state)));
+    },
+  };
+  const cdp = {
+    isEnabled: () => false,
+    readPageInfo: async () => ({ kind: 'unreachable' }),
+    captureQr: async () => null,
+  };
+  const probe = {
+    check: async (force) => {
+      probeCalls.push(force);
+      const spec = probeResults[Math.min(probeCalls.length - 1, probeResults.length - 1)];
+      sequence += 1;
+      return {
+        ok: false,
+        statusCode: null,
+        latencyMs: 100,
+        ...spec,
+        checkedAt: new Date(Date.now() + sequence).toISOString(),
+      };
+    },
+  };
+  const mailer = {
+    isConfigured: () => true,
+    primaryRecipient: 'ops@example.test',
+    send: async (subject, text) => {
+      mails.push({ subject, text });
+      return { ok: true, message: 'sent' };
+    },
+  };
+  const info = {
+    kind: 'logged_in',
+    qrImage: null,
+    qrVersion: null,
+    qrCreatedAt: null,
+    qrExpiresAt: null,
+    phoneHint: null,
+    message: null,
+    tunnelPid: 123,
+    tunnelRunning: true,
+    ...protocolInfo,
+  };
+  const protocol = {
+    getSessionInfo: () => ({ ...info, tunnelSidInvalid: sidInvalid }),
+    hasSavedClientData: () => true,
+    isTunnelSidInvalid: () => sidInvalid,
+    onTunnelSidInvalid: () => () => {},
+    getTunnelGeneration: () => 1,
+    ensureInitialQr: async () => {},
+    submitSms: async () => ({ ok: false, message: null, smsAttemptsLeft: null }),
+  };
+  const svc = new mod.VpnAdminService(store, cdp, probe, mailer, protocol);
+  svc.hasPreviousState = true;
+  svc.state = {
+    state: 'logged_in',
+    lastCheckAt: null,
+    lastSuccessAt: '2026-12-29T23:55:00.000Z',
+    probeLatencyMs: 100,
+    consecutiveFailures: 0,
+    alertCooldowns: {},
+    lastAlertAt: null,
+    smsWaitingSince: null,
+    events: [],
+    ...initial,
+  };
+  return { svc, mails, saves, probeCalls };
 }
 
 test('computeSignKey 与参考 SHA256 异或派生算法一致', () => {
@@ -212,5 +305,225 @@ test('VpnAdminService 在 protocol 短信阶段保持 sms_waiting 并透传剩�
     assert.equal(snap.state, 'sms_waiting');
     assert.equal(snap.smsPhoneHint, '136****5005');
     assert.equal(snap.smsAttemptsLeft, 9);
+  });
+});
+
+test('SCHEDULE_ENABLED=false 暂停业务 Cron 但 VPN 后台 tick 仍可执行', async () => {
+  await withEnv(
+    { VPN_DRIVER: 'protocol', SCHEDULE_ENABLED: 'false' },
+    async () => {
+      const h = createMonitoringHarness({
+        probeResults: [{ ok: true, statusCode: 200, error: undefined, errorCode: undefined }],
+      });
+      await h.svc.tick();
+      assert.equal(h.probeCalls.length, 1);
+      assert.equal(h.svc.getStatus().state, 'logged_in');
+    },
+  );
+});
+
+test('VPN 监控使用独立 10 分钟后台定时器，且销毁时清理', async () => {
+  assert.equal(mod.VPN_MONITOR_INTERVAL_MS, 10 * 60_000);
+  const h = createMonitoringHarness({
+    probeResults: [{ ok: true, statusCode: 200, error: undefined, errorCode: undefined }],
+  });
+  const originalSetInterval = globalThis.setInterval;
+  let capturedInterval = null;
+  let capturedCallback = null;
+  globalThis.setInterval = (callback, interval) => {
+    capturedCallback = callback;
+    capturedInterval = interval;
+    return { unref() {} };
+  };
+  const originalClearInterval = globalThis.clearInterval;
+  let cleared = false;
+  globalThis.clearInterval = () => {
+    cleared = true;
+  };
+  try {
+    await h.svc.onModuleInit();
+  } finally {
+    globalThis.setInterval = originalSetInterval;
+  }
+  assert.equal(capturedInterval, 10 * 60_000);
+  assert.equal(typeof capturedCallback, 'function');
+  try {
+    h.svc.onModuleDestroy();
+  } finally {
+    globalThis.clearInterval = originalClearInterval;
+  }
+  assert.equal(cleared, true);
+});
+
+test('已登录状态超过两个监控周期未成功探测时不再对外报告为正常', () => {
+  const h = createMonitoringHarness({
+    initial: {
+      state: 'logged_in',
+      lastCheckAt: new Date(Date.now() - 21 * 60_000).toISOString(),
+    },
+  });
+  const status = h.svc.getStatus();
+  assert.equal(status.state, 'browser_unavailable');
+  assert.equal(status.probeStale, true);
+});
+
+test('isTunnelSidRejection 只识别明确的 SID 拒绝日志，不把普通超时判为失效', () => {
+  assert.equal(
+    mod.isTunnelSidRejection(
+      '2026/12/30 01:02:03 VPN client setup error: login method is nil, but user is not logged in',
+    ),
+    true,
+  );
+  assert.equal(mod.isTunnelSidRejection('ERROR invalid sid for current tunnel'), true);
+  assert.equal(mod.isTunnelSidRejection('ERROR sid expired'), true);
+  assert.equal(mod.isTunnelSidRejection('timeout while dialing tunnel'), false);
+  assert.equal(mod.isTunnelSidRejection('tcp tunnel authentication failed (code 3): timeout'), false);
+});
+
+test('classifyProbeFailure 区分连接超时与明确会话拒绝', () => {
+  assert.equal(mod.classifyProbeFailure({ statusCode: null, error: 'timeout of 8000ms exceeded' }), 'connection');
+  assert.equal(mod.classifyProbeFailure({ statusCode: 502, error: 'HTTP 502' }), 'connection');
+  assert.equal(mod.classifyProbeFailure({ statusCode: 302, error: 'HTTP 302' }), 'invalid_sid');
+  assert.equal(mod.classifyProbeFailure({ statusCode: 401, error: 'HTTP 401' }), 'invalid_sid');
+});
+
+test('已确认当前隧道 SID 无效时立即变为 session_expired 并发送一次邮件', async () => {
+  const h = createMonitoringHarness();
+  await h.svc.handleConfirmedInvalidSid();
+  assert.equal(h.svc.getStatus().state, 'session_expired');
+  assert.equal(h.svc.getStatus().lastFailureKind, 'invalid_sid');
+  assert.ok(h.svc.getStatus().lastCheckAt);
+  await h.svc.handleConfirmedInvalidSid();
+  assert.equal(h.mails.length, 1);
+  assert.match(h.mails[0].subject, /会话已失效/);
+});
+
+test('探针失败先保留 logged_in 并复查；复查仍超时归为连接异常且不重复发信', async () => {
+  await withEnv(
+    { VPN_DRIVER: 'protocol', VPN_PROBE_RETRY_SECONDS: '0.01' },
+    async () => {
+      const h = createMonitoringHarness();
+      await h.svc.tick();
+      assert.equal(h.svc.getStatus().state, 'logged_in');
+      assert.equal(h.svc.getStatus().lastFailureKind, 'connection');
+      assert.equal(h.probeCalls.length, 1);
+      assert.equal(h.mails.length, 0);
+      assert.ok(h.svc.getStatus().lastCheckAt);
+
+      await waitFor(() => h.svc.getStatus().state === 'browser_unavailable' && h.mails.length === 1);
+      assert.deepEqual(h.probeCalls, [false, true]);
+      assert.equal(h.svc.getStatus().lastFailureKind, 'connection');
+      assert.match(h.mails[0].subject, /连接异常/);
+
+      await h.svc.tick();
+      await h.svc.tick();
+      assert.equal(h.mails.length, 1);
+    },
+  );
+});
+
+test('探针失败后复查恢复则回到 logged_in 且不发送告警', async () => {
+  await withEnv(
+    { VPN_DRIVER: 'protocol', VPN_PROBE_RETRY_SECONDS: '0.01' },
+    async () => {
+      const h = createMonitoringHarness({
+        probeResults: [
+          { ok: false, statusCode: null, error: 'timeout' },
+          { ok: true, statusCode: 200, error: undefined, errorCode: undefined },
+        ],
+      });
+      await h.svc.tick();
+      await waitFor(() => h.probeCalls.length === 2 && h.svc.getStatus().consecutiveFailures === 0);
+      await sleep(20);
+      assert.equal(h.svc.getStatus().state, 'logged_in');
+      assert.equal(h.mails.length, 0);
+    },
+  );
+});
+
+test('session_expired 状态下普通超时仍按连接失败记录，不会误发会话失效告警', async () => {
+  await withEnv({ VPN_DRIVER: 'protocol' }, async () => {
+    const h = createMonitoringHarness({
+      initial: {
+        state: 'session_expired',
+        lastCheckAt: new Date(Date.now() - 60_000).toISOString(),
+        alertCooldowns: {
+          session_expired: new Date(Date.now() - 7 * 3600_000).toISOString(),
+        },
+      },
+    });
+    await h.svc.tick();
+    assert.equal(h.svc.getStatus().state, 'session_expired');
+    assert.equal(h.svc.getStatus().lastFailureKind, 'connection');
+    assert.equal(h.probeCalls.length, 1);
+    assert.equal(h.mails.length, 0);
+  });
+});
+
+test('browser_unavailable 恢复为 logged_in 时发送一次恢复告警并按冷却去重', async () => {
+  await withEnv({ VPN_DRIVER: 'protocol' }, async () => {
+    const h = createMonitoringHarness({
+      initial: { state: 'browser_unavailable' },
+      probeResults: [{ ok: true, statusCode: 200, error: undefined, errorCode: undefined }],
+    });
+    await h.svc.tick();
+    assert.equal(h.svc.getStatus().state, 'logged_in');
+    assert.equal(h.mails.length, 1);
+    assert.match(h.mails[0].subject, /VPN 已恢复/);
+    await h.svc.tick();
+    assert.equal(h.mails.length, 1);
+  });
+});
+
+test('复查等待期间强制刷新成功会取消待执行的重试', async () => {
+  await withEnv(
+    { VPN_DRIVER: 'protocol', VPN_PROBE_RETRY_SECONDS: '0.08' },
+    async () => {
+      const h = createMonitoringHarness({
+        probeResults: [
+          { ok: false, statusCode: null, error: 'timeout' },
+          { ok: true, statusCode: 200, error: undefined, errorCode: undefined },
+        ],
+      });
+      await h.svc.tick();
+      assert.equal(h.probeCalls.length, 1);
+      await h.svc.refreshShared(true);
+      assert.equal(h.svc.getStatus().state, 'logged_in');
+      assert.equal(h.probeCalls.length, 2);
+      await sleep(140);
+      assert.equal(h.probeCalls.length, 2);
+      assert.equal(h.mails.length, 0);
+    },
+  );
+});
+
+test('当前隧道确认无效 SID 时跳过普通超时重试并立即告警', async () => {
+  await withEnv(
+    { VPN_DRIVER: 'protocol', VPN_PROBE_RETRY_SECONDS: '0.01' },
+    async () => {
+      const h = createMonitoringHarness({ sidInvalid: true });
+      await h.svc.tick();
+      assert.equal(h.svc.getStatus().state, 'session_expired');
+      assert.equal(h.probeCalls.length, 1);
+      assert.equal(h.mails.length, 1);
+      assert.match(h.mails[0].subject, /会话已失效/);
+      await sleep(25);
+      assert.equal(h.probeCalls.length, 1);
+    },
+  );
+});
+
+test('缓存探针成功也不能覆盖当前隧道已确认的 SID 失效状态', async () => {
+  await withEnv({ VPN_DRIVER: 'protocol' }, async () => {
+    const h = createMonitoringHarness({
+      sidInvalid: true,
+      probeResults: [{ ok: true, statusCode: 200, error: undefined, errorCode: undefined }],
+    });
+    await h.svc.tick();
+    assert.equal(h.svc.getStatus().state, 'session_expired');
+    assert.equal(h.svc.getStatus().lastFailureKind, 'invalid_sid');
+    assert.equal(h.mails.length, 1);
+    assert.match(h.mails[0].subject, /会话已失效/);
+    assert.doesNotMatch(h.mails[0].subject, /VPN 已恢复/);
   });
 });

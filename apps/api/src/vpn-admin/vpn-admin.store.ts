@@ -12,6 +12,9 @@ export const DEFAULT_VPN_ADMIN_STATE: VpnAdminPersistedState = {
   consecutiveFailures: 0,
   alertCooldowns: {},
   lastAlertAt: null,
+  lastFailureKind: null,
+  lastFailureDetail: null,
+  lastAlertError: null,
   smsWaitingSince: null,
   events: [],
 };

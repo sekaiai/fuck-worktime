@@ -13,7 +13,7 @@ const bundle = await build({
       name: 'dingtalk-service-test-stubs',
       setup(buildContext) {
         const stubs = new Map([
-          ['@nestjs/common', 'export const Injectable = () => (target) => target; export class Logger { log() {} warn() {} error() {} }'],
+          ['@nestjs/common', 'export const Injectable = () => (target) => target; export class ConflictException extends Error {}; export class Logger { log() {} warn() {} error() {} }'],
           ['playwright', 'export const chromium = { launch: async () => { throw new Error("不应启动浏览器"); } };'],
           ['crypto', 'export const randomUUID = () => "test-task-id";'],
           ['./dingtalk.store', 'export class DingtalkStore {}'],
@@ -55,7 +55,7 @@ test('授权成功后直接复用刚保存的资料，慢心跳不阻塞登录',
   const service = new serviceModule.DingtalkService(
     {
       getUser: async () => savedRecord,
-      upsertUser: async (record) => { savedRecord = record; },
+      saveAuthenticatedUser: async (record) => { savedRecord = record; return 'saved'; },
     },
     {
       ping: () => new Promise(() => {}),
@@ -111,7 +111,7 @@ test('/api/dingtalk/user 每次请求都从 gzbdgc 获取最新用户信息', as
   };
   const store = {
     getUser: async () => record,
-    upsertUser: async () => {},
+    saveValidatedProfile: async (_previous, profile) => ({ ...record, ...profile, status: 'logged_in' }),
   };
   const timesClient = {
     getUserInfo: async (authorization) => {
@@ -160,7 +160,7 @@ test('/api/dingtalk/user 旧 token 认证失败后直接过期，不尝试 Cooki
       statuses.push(status);
       return { ...record, token: 'expired-token', status };
     },
-    upsertUser: async () => {},
+    saveValidatedProfile: async (_previous, profile) => ({ ...record, ...profile, status: 'logged_in' }),
   };
   const service = new serviceModule.DingtalkService(store, {
     getUserInfo: async () => { throw { statusCode: 200, responseData: { code: 401 } }; },
@@ -217,6 +217,74 @@ test('/api/dingtalk/user 没有 token 时直接过期且不请求上游', async 
   const result = await service.getUserByUserId('user-empty');
   assert.equal(result.status, 'expired');
   assert.equal(result.token, null);
+});
+
+test('/api/dingtalk/user 拒绝已停用账号且不请求上游', async () => {
+  const service = new serviceModule.DingtalkService(
+    {
+      getUser: async () => ({
+        userId: 'user-disabled',
+        token: 'existing-token',
+        status: 'logged_in',
+        disabled: true,
+        updatedAt: '',
+      }),
+    },
+    { getUserInfo: async () => { throw new Error('不应请求上游'); } },
+  );
+  await assert.rejects(
+    service.getUserByUserId('user-disabled'),
+    serviceModule.UserDisabledError,
+  );
+});
+
+test('扫码授权完成前写入 processing，停用账号不会成为 logged_in', async () => {
+  let writes = 0;
+  const service = new serviceModule.DingtalkService(
+    {
+      saveAuthenticatedUser: async () => {
+        writes += 1;
+        assert.equal(service.sessions.get('task-disabled').status, 'processing');
+        return 'disabled';
+      },
+    },
+    { getUserInfo: async () => ({ code: 200, user: {} }) },
+  );
+  service.sessions.set('task-disabled', {
+    status: 'waiting', userId: null, token: null,
+  });
+  service.TIMEOUT_MS = 100;
+  const page = new EventEmitter();
+  const authorization = service.createDingAuthPromise(
+    page,
+    { cookies: async () => [] },
+    'task-disabled',
+  );
+  page.emit('response', {
+    url: () => 'https://example.test/prod-api/ding-auth',
+    status: () => 200,
+    json: async () => ({ code: 200, userId: 'user-disabled', token: 'fresh' }),
+  });
+  assert.equal(await authorization, 'disabled');
+  assert.equal(writes, 1);
+  assert.equal(service.sessions.get('task-disabled').status, 'disabled');
+});
+
+test('管理员变更会清空资料缓存', async () => {
+  const actions = [];
+  const service = new serviceModule.DingtalkService({
+    manageUser: async (userId, action) => {
+      actions.push([userId, action]);
+      return 'ok';
+    },
+  }, {});
+  service.userInfoCache.set('user-admin', {
+    data: { userId: 'user-admin', status: 'logged_in' },
+    at: Date.now(),
+  });
+  await service.manageUser('user-admin', 'force_relogin');
+  assert.deepEqual(actions, [['user-admin', 'force_relogin']]);
+  assert.equal(service.userInfoCache.has('user-admin'), false);
 });
 
 test('旧会话的过期结果不会覆盖扫码登录写入的新 token', async () => {

@@ -9,9 +9,12 @@ import { VpnMailerService } from './vpn-mailer.service';
 import { VpnProbeService } from './vpn-probe.service';
 import { VpnProtocolService } from './vpn-protocol.service';
 import { VpnRateLimitGuard } from './vpn-rate-limit.guard';
+import { DingtalkModule } from '../dingtalk/dingtalk.module';
+import { VpnUsersController } from './vpn-users.controller';
 
 @Module({
-  controllers: [VpnAdminController],
+  imports: [DingtalkModule],
+  controllers: [VpnAdminController, VpnUsersController],
   providers: [
     VpnAdminAuthGuard,
     VpnRateLimitGuard,

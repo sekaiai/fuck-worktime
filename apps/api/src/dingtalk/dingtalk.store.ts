@@ -15,7 +15,12 @@ export interface DingtalkUserRecord {
   updatedAt: string;
   autoFill?: AutoFillConfig | null;
   status: DingtalkLoginStatus;
+  disabled?: boolean;
+  deleted?: boolean;
+  invalidatedAt?: number;
 }
+
+export type UserAdminAction = 'force_relogin' | 'disable' | 'enable' | 'delete';
 
 const DATA_FILE = './data/user-config.json';
 const LEGACY_DATA_FILE = 'dingtalk-users.json';
@@ -75,24 +80,90 @@ export class DingtalkStore {
     }
   }
 
-  async upsertUser(record: DingtalkUserRecord): Promise<void> {
+  async saveAuthenticatedUser(
+    record: DingtalkUserRecord,
+    startedAt: number,
+    previousToken?: string,
+  ): Promise<'saved' | 'disabled' | 'invalidated'> {
     return this.serializeWrite(async () => {
-      const data = await this.safeReadAll();
+      const data = await this.readAll();
+      const current = this.hasRecord(data, record.userId) ? data[record.userId] : undefined;
+      if (current?.disabled) return 'disabled';
+      if ((current?.invalidatedAt ?? 0) >= startedAt ||
+          (previousToken !== undefined && current?.token !== previousToken)) {
+        return 'invalidated';
+      }
       data[record.userId] = {
-        ...data[record.userId],
+        ...current,
         ...record,
-        autoFill: record.autoFill ?? data[record.userId]?.autoFill ?? null,
-        status: record.status ?? data[record.userId]?.status ?? this.deriveStatus(record.token),
+        autoFill: current?.autoFill ?? null,
+        deleted: false,
         updatedAt: new Date().toISOString(),
       };
       await this.atomicWrite(JSON.stringify(data, null, 2));
-      this.logger.log(`[DingtalkStore] 用户 ${record.userId} 已保存到 ${DATA_FILE}`);
+      return 'saved';
     });
+  }
+
+  async saveValidatedProfile(previous: DingtalkUserRecord, profile: Pick<DingtalkUserRecord, 'nickname' | 'phone' | 'department'>) {
+    return this.serializeWrite(async () => {
+      const data = await this.readAll();
+      const current = data[previous.userId];
+      if (!current || current.disabled || current.deleted || current.token !== previous.token ||
+          current.invalidatedAt !== previous.invalidatedAt) return current ?? null;
+      const next = { ...current, ...profile, status: 'logged_in' as const, updatedAt: new Date().toISOString() };
+      data[current.userId] = next;
+      await this.atomicWrite(JSON.stringify(data, null, 2));
+      return next;
+    });
+  }
+
+  async listAdminUsers() {
+    return Object.values(await this.readAll()).filter((user) => !user.deleted).map((user) => ({
+      userId: user.userId,
+      nickname: user.nickname ?? '',
+      department: user.department ?? '',
+      phone: user.phone ?? '',
+      status: user.status,
+      disabled: user.disabled ?? false,
+      updatedAt: user.updatedAt,
+    }));
+  }
+
+  async manageUser(userId: string, action: UserAdminAction): Promise<'ok' | 'not_found' | 'disabled'> {
+    return this.serializeWrite(async () => {
+      const data = await this.readAll();
+      const current = this.hasRecord(data, userId) ? data[userId] : undefined;
+      if (!current || current.deleted) return 'not_found';
+      if (action === 'delete' && current.disabled) return 'disabled';
+      const updatedAt = new Date().toISOString();
+      const invalidatedAt = Date.now();
+      data[userId] = action === 'delete'
+        ? { userId, token: '', dingtalkCookies: {}, status: 'expired', deleted: true, updatedAt, invalidatedAt, autoFill: current.autoFill }
+        : {
+          ...current,
+          token: '',
+          isSigned: undefined,
+          dingtalkCookies: {},
+          status: 'expired',
+          disabled: action === 'disable' || (action !== 'enable' && current.disabled),
+          updatedAt,
+          invalidatedAt,
+        };
+      await this.atomicWrite(JSON.stringify(data, null, 2));
+      return 'ok';
+    });
+  }
+
+  async getUserByToken(token: string): Promise<DingtalkUserRecord | undefined> {
+    if (!token.trim()) return undefined;
+    const data = await this.readAll();
+    return Object.values(data).find((user) => !user.deleted && user.token === token);
   }
 
   async getUser(userId: string): Promise<DingtalkUserRecord | null> {
     const data = await this.safeReadAll();
-    return data[userId] ?? null;
+    return this.hasRecord(data, userId) ? data[userId] : null;
   }
 
   async getAutoFill(userId: string): Promise<AutoFillConfig | null> {
@@ -109,7 +180,7 @@ export class DingtalkStore {
 
   async getUsersByStatus(status: DingtalkLoginStatus): Promise<DingtalkUserRecord[]> {
     const data = await this.safeReadAll();
-    return Object.values(data).filter((record) => record.status === status);
+    return Object.values(data).filter((record) => !record.deleted && !record.disabled && record.status === status);
   }
 
   /**
@@ -121,9 +192,9 @@ export class DingtalkStore {
     status: DingtalkLoginStatus,
   ): Promise<DingtalkUserRecord | null> {
     return this.serializeWrite(async () => {
-      const data = await this.safeReadAll();
+      const data = await this.readAll();
       const current = data[userId];
-      if (!current || current.token !== expectedToken) {
+      if (!current || current.deleted || current.disabled || current.token !== expectedToken) {
         return null;
       }
 
@@ -139,10 +210,15 @@ export class DingtalkStore {
     });
   }
 
-  async setAutoFill(config: AutoFillConfig): Promise<void> {
+  async setAutoFill(config: AutoFillConfig, onlyIfMissing = false): Promise<void> {
     return this.serializeWrite(async () => {
-      const data = await this.safeReadAll();
+      if (onlyIfMissing) {
+        const records = await this.safeReadAll();
+        if (records[config.userId]?.autoFill) return;
+      }
+      const data = await this.readAll();
       const current = data[config.userId];
+      if (onlyIfMissing && current?.autoFill) return;
       data[config.userId] = {
         userId: config.userId,
         token: current?.token ?? '',
@@ -152,16 +228,12 @@ export class DingtalkStore {
         phone: current?.phone ?? '',
         department: current?.department ?? '',
         updatedAt: current?.updatedAt ?? new Date().toISOString(),
-        autoFill: config,
         status: current?.status ?? this.deriveStatus(current?.token),
+        disabled: current?.disabled,
+        deleted: current?.deleted,
+        invalidatedAt: current?.invalidatedAt,
+        autoFill: config,
       };
-      await this.atomicWrite(JSON.stringify(data, null, 2));
-    });
-  }
-
-  async writeAll(data: Record<string, DingtalkUserRecord>): Promise<void> {
-    return this.serializeWrite(async () => {
-      await this.ensureFileExists();
       await this.atomicWrite(JSON.stringify(data, null, 2));
     });
   }
@@ -253,10 +325,17 @@ export class DingtalkStore {
       updatedAt: record?.updatedAt ?? new Date().toISOString(),
       autoFill: record?.autoFill ?? null,
       status: record?.status ?? this.deriveStatus(record?.token),
+      disabled: record?.disabled,
+      deleted: record?.deleted,
+      invalidatedAt: record?.invalidatedAt,
     };
   }
 
   private deriveStatus(token?: string): DingtalkLoginStatus {
     return token && token.trim() ? 'logged_in' : 'expired';
+  }
+
+  private hasRecord(data: Record<string, DingtalkUserRecord>, userId: string): boolean {
+    return Object.prototype.hasOwnProperty.call(data, userId);
   }
 }

@@ -7,7 +7,8 @@ export type VpnAdminState =
   | 'browser_unavailable';
 
 export type VpnAdminEventLevel = 'info' | 'warn' | 'error';
-export type VpnAlertKind = 'session_expired' | 'qr_expired' | 'sms_timeout' | 'recovered';
+export type VpnAdminFailureKind = 'invalid_sid' | 'connection';
+export type VpnAlertKind = 'session_expired' | 'connection_error' | 'qr_expired' | 'sms_timeout' | 'recovered';
 
 export interface VpnAdminEvent {
   at: string;
@@ -25,6 +26,9 @@ export interface VpnAdminPersistedState {
   alertCooldowns: Record<string, string>;
   /** 最近一次告警邮件发送成功时间 */
   lastAlertAt: string | null;
+  lastFailureKind?: VpnAdminFailureKind | null;
+  lastFailureDetail?: string | null;
+  lastAlertError?: string | null;
   smsWaitingSince: string | null;
   events: VpnAdminEvent[];
 }
@@ -32,9 +36,12 @@ export interface VpnAdminPersistedState {
 export interface VpnAdminStatus {
   state: VpnAdminState;
   lastCheckAt: string | null;
+  probeStale: boolean;
   lastSuccessAt: string | null;
   probeLatencyMs: number | null;
   consecutiveFailures: number;
+  lastFailureKind?: VpnAdminFailureKind | null;
+  lastFailureDetail?: string | null;
   vpnAdminEnabled: boolean;
   /** VPN 驱动：protocol 纯协议 zju-connect，cdp 旧图形容器 */
   driver: 'protocol' | 'cdp';

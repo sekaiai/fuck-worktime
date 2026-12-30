@@ -1,7 +1,7 @@
 import { Controller, Get, Query, ServiceUnavailableException } from '@nestjs/common';
 
 import { GetUserQueryDto } from './dto/user-info.dto';
-import { DingtalkService, UserSessionValidationError } from './dingtalk.service';
+import { DingtalkService, UserDisabledError, UserSessionValidationError } from './dingtalk.service';
 import { getChineseErrorMessage } from '../common/response-message';
 
 @Controller('dingtalk')
@@ -50,6 +50,9 @@ export class DingtalkController {
     } catch (error) {
       if (error instanceof UserSessionValidationError) {
         throw new ServiceUnavailableException(error.message);
+      }
+      if (error instanceof UserDisabledError) {
+        return { code: 403, msg: error.message, data: null };
       }
       return {
         code: 500,

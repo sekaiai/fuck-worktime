@@ -1,9 +1,9 @@
 import { randomUUID } from 'crypto';
 
-import { Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { type Browser, type BrowserContext, chromium, type Page } from 'playwright';
 
-import { DingtalkStore, type DingtalkUserRecord } from './dingtalk.store';
+import { DingtalkStore, type DingtalkUserRecord, type UserAdminAction } from './dingtalk.store';
 import { type DingtalkLoginStatus, type UserInfoData } from './dto/user-info.dto';
 import { TimesClient } from '../user/times.client';
 import { getBrowserProxy } from '../common/times-proxy';
@@ -16,14 +16,14 @@ interface DingAuthResponse {
   token: string;
 }
 
-type DingAuthResult = { userId: string; token: string } | 'error' | null;
+type DingAuthResult = { userId: string; token: string } | 'error' | 'disabled' | null;
 
 interface LoginSession {
   taskId: string;
   browser: Browser;
   context: BrowserContext;
   page: Page;
-  status: 'waiting' | 'success' | 'timeout' | 'error';
+  status: 'waiting' | 'processing' | 'scanned' | 'success' | 'timeout' | 'error' | 'disabled';
   userId: string | null;
   token: string | null;
   createdAt: number;
@@ -35,6 +35,7 @@ interface QrcodeResponseWaiter {
 }
 
 export class UserSessionValidationError extends Error {}
+export class UserDisabledError extends Error {}
 
 @Injectable()
 export class DingtalkService {
@@ -126,7 +127,7 @@ export class DingtalkService {
       page = await context.newPage();
 
       // 创建 Promise 用于捕获 ding-auth 响应
-      const dingAuthPromise = this.createDingAuthPromise(page, context);
+      const dingAuthPromise = this.createDingAuthPromise(page, context, taskId);
       // 必须在导航前注册，否则二维码请求可能在页面加载期间已完成。
       const qrcodeResponseWaiter = this.createQrcodeResponseWaiter(page);
 
@@ -260,7 +261,9 @@ export class DingtalkService {
   }
 
   hasActiveInteractiveLogin(): boolean {
-    return this.qrcodeInitializations > 0 || [...this.sessions.values()].some((session) => session.status === 'waiting');
+    return this.qrcodeInitializations > 0 || [...this.sessions.values()].some((session) =>
+      session.status === 'waiting' || session.status === 'scanned' || session.status === 'processing',
+    );
   }
 
   /**
@@ -300,7 +303,10 @@ export class DingtalkService {
   private createDingAuthPromise(
     page: Page,
     context: BrowserContext,
+    taskId?: string,
+    refreshRecord?: DingtalkUserRecord,
   ): Promise<DingAuthResult> {
+    const startedAt = Date.now();
     return new Promise<DingAuthResult>((resolve) => {
       const timeout = setTimeout(() => {
         this.logger.warn('[ding-auth] 等待超时，未捕获到响应');
@@ -330,12 +336,20 @@ export class DingtalkService {
           if (body.code !== 200 || !body.userId || !body.token) {
             // 仅记录 code 与 userId，避免将 token 写入日志
             this.logger.warn(`[ding-auth] 响应数据异常：code=${body.code}, userId=${body.userId ?? '(empty)'}`);
+            const failed = taskId ? this.sessions.get(taskId) : undefined;
+            if (failed?.status === 'waiting') failed.status = 'error';
             cleanup();
             resolve('error');
             return;
           }
 
-          // 获取钉钉域名下的 Cookie
+          if (refreshRecord && refreshRecord.userId !== body.userId) {
+            cleanup();
+            resolve('error');
+            return;
+          }
+          const processingSession = taskId ? this.sessions.get(taskId) : undefined;
+          if (processingSession?.status === 'waiting') processingSession.status = 'processing';
           const dingtalkCookies = await context.cookies(['https://login.dingtalk.com']);
 
           const cookieMap: Record<string, string> = {};
@@ -357,7 +371,14 @@ export class DingtalkService {
             updatedAt: new Date().toISOString(),
             status: 'logged_in',
           };
-          await this.dingtalkStore.upsertUser(userRecord);
+          const outcome = await this.dingtalkStore.saveAuthenticatedUser(userRecord, startedAt, refreshRecord?.token);
+          if (outcome !== 'saved') {
+            const failed = taskId ? this.sessions.get(taskId) : undefined;
+            if (failed && failed.status !== 'success') failed.status = outcome === 'disabled' ? 'disabled' : 'error';
+            cleanup();
+            resolve(outcome === 'disabled' ? 'disabled' : 'error');
+            return;
+          }
           this.writeUserInfoCache(this.toUserInfo(userRecord));
 
           this.logger.log(`[ding-auth] 用户 ${body.userId} 数据已保存`);
@@ -401,7 +422,7 @@ export class DingtalkService {
 
     // 设置超时定时器
     const timeout = setTimeout(async () => {
-      if (session.status === 'waiting') {
+      if (session.status === 'waiting' || session.status === 'scanned' || session.status === 'processing') {
         session.status = 'timeout';
         this.logger.warn(`[monitorLogin] 超时（${this.TIMEOUT_MS / 1000}秒），taskId=${taskId}`);
         await this.cleanup(taskId);
@@ -412,8 +433,15 @@ export class DingtalkService {
       // 等待 ding-auth 响应
       const authResult = await dingAuthPromise;
 
+      if (session.status === 'timeout') {
+        return;
+      }
       if (authResult === 'error') {
         session.status = 'error';
+      } else if (authResult === 'disabled') {
+        session.status = 'disabled';
+        session.userId = null;
+        session.token = null;
       } else if (authResult) {
         session.status = 'success';
         session.userId = authResult.userId;
@@ -455,15 +483,13 @@ export class DingtalkService {
   }
 
   async getUserByUserId(userId: string): Promise<UserInfoData | null> {
-    const cached = this.readUserInfoCache(userId);
-    if (cached) {
-      return cached;
-    }
-
     const record = await this.dingtalkStore.getUser(userId);
-    if (!record) {
+    if (!record || record.deleted) {
       return null;
     }
+    if (record.disabled) throw new UserDisabledError('账号已停用，请联系管理员。');
+    const cached = this.readUserInfoCache(userId);
+    if (cached && cached.status === record.status && cached.token === record.token) return cached;
 
     const info = await this.resolveUserInfo(record);
     this.writeUserInfoCache(info);
@@ -509,7 +535,26 @@ export class DingtalkService {
   }
 
   private writeUserInfoCache(info: UserInfoData): void {
-    this.userInfoCache.set(info.userId, { data: info, at: Date.now() });
+    if (info.status === 'logged_in') this.userInfoCache.set(info.userId, { data: info, at: Date.now() });
+    else this.userInfoCache.delete(info.userId);
+  }
+
+  invalidateUser(userId: string): void {
+    this.userInfoCache.delete(userId);
+    for (const session of this.sessions.values()) {
+      if (session.userId === userId) {
+        session.status = 'error';
+        session.userId = null;
+        session.token = null;
+      }
+    }
+  }
+
+  async manageUser(userId: string, action: UserAdminAction): Promise<void> {
+    const outcome = await this.dingtalkStore.manageUser(userId, action);
+    if (outcome === 'not_found') throw new ConflictException('用户不存在或已删除');
+    if (outcome === 'disabled') throw new ConflictException('请先恢复账号再删除');
+    this.invalidateUser(userId);
   }
 
   private async fetchUserProfile(token: string): Promise<{ nickname: string; phone: string; department: string }> {
@@ -523,6 +568,7 @@ export class DingtalkService {
   }
 
   private async resolveUserInfo(record: DingtalkUserRecord): Promise<UserInfoData> {
+    if (record.disabled) throw new UserDisabledError('账号已停用，请联系管理员。');
     // Web 恢复只验证已有 token。Cookie 重登由定时任务/显式恢复流程负责，避免本接口长时间阻塞。
     const latestUserInfo = await this.tryFetchLatestUserInfo(record);
     if (latestUserInfo) {
@@ -542,18 +588,14 @@ export class DingtalkService {
 
     try {
       const userProfile = await this.fetchUserProfile(record.token);
-      const nextRecord: DingtalkUserRecord = {
-        ...record,
-        nickname: userProfile.nickname,
-        phone: userProfile.phone,
-        department: userProfile.department,
-        status: 'logged_in',
-        updatedAt: new Date().toISOString(),
-      };
-
-      await this.dingtalkStore.upsertUser(nextRecord);
-      return this.toUserInfo(nextRecord);
+      const saved = await this.dingtalkStore.saveValidatedProfile(record, userProfile);
+      if (!saved || saved.deleted || (saved.disabled && !record.disabled)) {
+        if (saved?.disabled) throw new UserDisabledError('账号已停用，请联系管理员。');
+        return this.expireUserInfo(record);
+      }
+      return this.toUserInfo(saved);
     } catch (error) {
+      if (error instanceof UserDisabledError) throw error;
       if (this.isSessionAuthFailure(error)) {
         return this.expireUserInfo(record);
       }
@@ -588,13 +630,13 @@ export class DingtalkService {
       record.token,
       'expired',
     );
-    return this.toUserInfo(
-      currentRecord ??
+    const result = currentRecord ??
         (await this.dingtalkStore.getUser(record.userId)) ?? {
           ...record,
           status: 'expired' satisfies DingtalkLoginStatus,
-        },
-    );
+        };
+    if (result.disabled) throw new UserDisabledError('账号已停用，请联系管理员。');
+    return this.toUserInfo(result);
   }
 
   private toUserInfo(record: DingtalkUserRecord): UserInfoData {
@@ -624,7 +666,7 @@ export class DingtalkService {
 
   private async doRefreshUserToken(userId: string): Promise<string | null> {
     const record = await this.dingtalkStore.getUser(userId);
-    if (!record) {
+    if (!record || record.disabled || record.deleted || !Object.keys(record.dingtalkCookies).length) {
       return null;
     }
 
@@ -657,7 +699,7 @@ export class DingtalkService {
       await this.applyStoredCookies(context, userId);
 
       page = await context.newPage();
-      const dingAuthPromise = this.createDingAuthPromise(page, context);
+      const dingAuthPromise = this.createDingAuthPromise(page, context, undefined, record);
 
       await page.goto(this.DINGTALK_AUTH_URL, {
         waitUntil: 'domcontentloaded',
@@ -682,7 +724,10 @@ export class DingtalkService {
       if (refreshDingAuthTimeout) {
         clearTimeout(refreshDingAuthTimeout);
       }
-      return authResult === 'error' ? null : authResult?.token ?? null;
+      if (!authResult || authResult === 'error' || authResult === 'disabled') return null;
+      const current = await this.dingtalkStore.getUser(userId);
+      if (!current || current.disabled || current.deleted || current.token !== authResult.token) return null;
+      return authResult.token;
     } catch (error) {
       this.logger.warn(
         `刷新用户令牌失败：userId=${userId}，错误=${error instanceof Error ? error.message : error}`,
